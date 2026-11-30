@@ -11,6 +11,7 @@
  *       // 支払い・ローン。amount=請求額(null は未入力)、dueDay=引き落とし日(1〜31)
  *       // category: loan / fixed / variable / investment、endMonth を過ぎると非表示
  *   billOrder: "due"|"manual", // 支払いの並び。due=引き落とし日順(自動)、manual=bills の配列の順(並べ替えで決めた順)
+ *   payday: 1〜31 | null,     // 給料日(31=末日)。これより前の引き落とし日の支払いは、来月の分として表示する
  *   incomes: [{ id, name, amount, fixed, targetId, done, memo, credited }],   // 入金予定。targetId=優先振込先。配列の順が表示順
  *       // credited:入金済にしたときに、優先振込先の現在残高へ足した記録 { accountId, amount, settled }(足していなければ無し)
  *       //   入金済を外すと、足した額を引き戻す。ただし、そのあと口座の現在残高を手で直していたら(settled)そのまま
@@ -64,6 +65,7 @@
       accounts: [],
       bills: [],
       billOrder: 'due',
+      payday: null,
       incomes: [],
       specials: [],
       allocation: { mode: 'auto', items: [] },
@@ -193,6 +195,7 @@
     const list = (arr) => (Array.isArray(arr) ? arr : []).filter((x) => x && typeof x === 'object');
     p.bills = uniqueById(list(raw.bills).map(cleanBill));
     p.billOrder = raw.billOrder === 'manual' ? 'manual' : 'due';
+    p.payday = validPayday(raw.payday) ? raw.payday : null;
     p.incomes = uniqueById(list(raw.incomes).map(cleanIncome));
     p.specials = uniqueById(list(raw.specials).map(cleanSpecial));
     const alloc = raw.allocation && typeof raw.allocation === 'object' ? raw.allocation : {};
@@ -261,6 +264,40 @@
     const x = a.dueDay == null ? 99 : a.dueDay;
     const y = b.dueDay == null ? 99 : b.dueDay;
     return x - y;
+  }
+
+  // ---- 給料日と引き落とし日 ----
+
+  const validPayday = (v) => Number.isInteger(v) && v >= 1 && v <= 31;
+
+  /** 給料日を決める(1〜31。31 は末日)。null で「なし」 */
+  function setPayday(p, day) {
+    if (day !== null && !validPayday(day)) return false;
+    p.payday = day;
+    return true;
+  }
+
+  /**
+   * 引き落とし日の表示。給料日より前の日は、来月の分(その月の分は前の月の給料で確保済み)として、期日の注意を出さない。
+   * 給料日以降の日は、管理している月が今月で未済なら、残りの日数で「今日」「あと◯日」「期日を過ぎています」を足す。
+   * 末日(31)は、その月の最後の日として数える
+   * @returns {{ label: string, state: 'unset'|'next'|'past'|'today'|'soon'|'plain' }}
+   */
+  function dueStatus(b, ym, today = new Date(), payday = null) {
+    if (!b.dueDay) return { label: '日付未定', state: 'unset' };
+    const day = b.dueDay === 31 ? '末日' : `${b.dueDay}日`;
+    if (validPayday(payday) && b.dueDay < payday) return { label: `来月${day}`, state: 'next' };
+    if (b.done || ym !== U.currentYM(today)) return { label: day, state: 'plain' };
+    const diff = Math.min(b.dueDay, U.daysInMonth(ym)) - today.getDate();
+    if (diff < 0) return { label: `${day}・期日を過ぎています`, state: 'past' };
+    if (diff === 0) return { label: `${day}・今日`, state: 'today' };
+    if (diff <= 3) return { label: `${day}・あと${diff}日`, state: 'soon' };
+    return { label: day, state: 'plain' };
+  }
+
+  /** 未済を上、済を下に(それぞれの中は元の順)。新しい配列を返す */
+  function doneLast(items) {
+    return [...items.filter((x) => !x.done), ...items.filter((x) => x.done)];
   }
 
   function activeSubs(bill, ym) {
@@ -844,9 +881,18 @@
       d.schemaVersion = 17;
       return d;
     });
+    // v17 → v18:支払いに給料日(payday)を足す。空なら、いまと同じ表示
+    MT.store.addMigration(17, (d) => {
+      if (d.payments && typeof d.payments === 'object') d.payments.payday = null;
+      d.schemaVersion = 18;
+      return d;
+    });
   }
 
   MT.paymentsModel = {
+    setPayday,
+    dueStatus,
+    doneLast,
     CATEGORIES,
     SPECIAL,
     TOTAL_CATEGORIES,
