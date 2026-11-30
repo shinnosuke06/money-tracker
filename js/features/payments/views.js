@@ -107,16 +107,16 @@
     );
   }
 
-  /** 引き落とし日の表示(今月なら「あと◯日」も) */
+  /** 引き落とし日の表示(今月なら「あと◯日」も。給料日より前の日は「来月◯日」) */
   function dueText(b, ym) {
-    if (!b.dueDay) return { text: '日付未定', cls: '' };
-    const base = { text: b.dueDay === 31 ? '末日' : `${b.dueDay}日`, cls: '' };
-    if (b.done || ym !== U.currentYM()) return base;
-    const diff = b.dueDay - new Date().getDate();
-    if (diff < 0) return { text: `${base.text}・期日を過ぎています`, cls: 'is-warn' };
-    if (diff === 0) return { text: `${base.text}・今日`, cls: 'is-soon' };
-    if (diff <= 3) return { text: `${base.text}・あと${diff}日`, cls: 'is-soon' };
-    return base;
+    const st = P.dueStatus(b, ym, new Date(), store.get().payments.payday);
+    return { text: st.label, cls: st.state === 'past' ? 'is-warn' : st.state === 'today' || st.state === 'soon' ? 'is-soon' : '' };
+  }
+
+  /** 給料日があれば、来月の分の決まりを 1 行で(支払いの一覧の見出しの下) */
+  function paydayNote(p) {
+    if (!p.payday) return null;
+    return h('p', { class: 'card-text hint', text: `給料日(${p.payday === 31 ? '末日' : `${p.payday}日`})より前の引き落とし日は、来月の分です(「来月◯日」と表示)。` });
   }
 
   // ---------------------------------------------------------------
@@ -370,8 +370,9 @@
     );
 
     const list = h('ul', { class: 'pay-list' });
-    for (const b of bills) list.append(billRow(d, b, ym));
-    for (const s of specials) list.append(specialRow(d, s, ym, true));
+    // 未済を上、済を下に(未済の支払い → 未済の特別支出 → 済の支払い → 済の特別支出)
+    const rows = P.doneLast([...bills.map((b) => ({ done: b.done, row: () => billRow(d, b, ym) })), ...specials.map((s) => ({ done: s.done, row: () => specialRow(d, s, ym, true) }))]);
+    for (const r of rows) list.append(r.row());
     if (!bills.length && !specials.length) list.append(h('li', { class: 'pay-empty', text: '今月の支払いはありません。「追加」から登録してください。' }));
     container.append(
       h(
@@ -388,6 +389,7 @@
             bills.length > 1 ? btn('並べ替え', { size: 'small', onClick: reorderBillsFlow }) : null
           )
         ),
+        paydayNote(p),
         list,
         endedSection(d, ym)
       ),

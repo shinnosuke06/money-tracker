@@ -483,3 +483,62 @@ test('月替わりで入金済が外れても、口座の残高は引き戻さ�
   assert.equal(res.data.schemaVersion, store.SCHEMA_VERSION);
   assert.deepEqual(res.data.payments.incomes, v12.payments.incomes);
 });
+
+test('給料日:より前の引き落とし日は来月の分。期日の注意を出さない', () => {
+  const t = new Date(2026, 10, 20); // 2026-11-20
+  const ym = '2026-11';
+  const ds = (dueDay, today = t, payday = null, extra = {}, month = ym) => P.dueStatus({ dueDay, ...extra }, month, today, payday);
+  // 給料日なし:いまと同じ
+  assert.deepEqual(ds(10), { label: '10日・期日を過ぎています', state: 'past' });
+  assert.deepEqual(ds(20), { label: '20日・今日', state: 'today' });
+  assert.deepEqual(ds(22), { label: '22日・あと2日', state: 'soon' });
+  assert.deepEqual(ds(27), { label: '27日', state: 'plain' });
+  assert.deepEqual(ds(null), { label: '日付未定', state: 'unset' });
+  assert.deepEqual(ds(10, t, null, { done: true }), { label: '10日', state: 'plain' });
+  // 給料日 25 日:10 日は来月の分(済でも同じ)。25 日以降はいまと同じ
+  assert.deepEqual(ds(10, t, 25), { label: '来月10日', state: 'next' });
+  assert.deepEqual(ds(10, t, 25, { done: true }), { label: '来月10日', state: 'next' });
+  assert.deepEqual(ds(27, t, 25), { label: '27日', state: 'plain' });
+  assert.deepEqual(ds(27, new Date(2026, 10, 26), 25), { label: '27日・あと1日', state: 'soon' });
+  assert.equal(ds(27, new Date(2026, 10, 28), 25).state, 'past');
+  // 給料日が末日:31 日より前は全部来月の分
+  assert.deepEqual(ds(30, t, 31), { label: '来月30日', state: 'next' });
+  assert.deepEqual(ds(31, t, 31), { label: '末日', state: 'plain' });
+  // 末日は、30 日までの月では 30 日のこと
+  assert.deepEqual(ds(31, new Date(2026, 10, 30)), { label: '末日・今日', state: 'today' });
+  // 管理している月が今月でない
+  assert.deepEqual(ds(10, t, 25, {}, '2026-10'), { label: '来月10日', state: 'next' });
+  assert.deepEqual(ds(27, t, 25, {}, '2026-10'), { label: '27日', state: 'plain' });
+  // 給料日の設定
+  const p = P.create(NOW);
+  assert.equal(p.payday, null);
+  assert.equal(P.setPayday(p, 25), true);
+  assert.equal(p.payday, 25);
+  for (const bad of [0, 32, '25', 2.5]) assert.equal(P.setPayday(p, bad), false);
+  assert.equal(p.payday, 25);
+  assert.equal(P.setPayday(p, null), true);
+  assert.equal(p.payday, null);
+  assert.equal(P.normalize({ ...P.create(NOW), payday: 25 }).payday, 25);
+  assert.equal(P.normalize({ ...P.create(NOW), payday: 40 }).payday, null);
+});
+
+test('支払いの一覧:済は下、未済は上。それぞれの中は元の順', () => {
+  const items = [{ id: 'a', done: true }, { id: 'b' }, { id: 'c', done: true }, { id: 'd' }];
+  assert.deepEqual(P.doneLast(items).map((x) => x.id), ['b', 'd', 'a', 'c']);
+  assert.deepEqual(items.map((x) => x.id), ['a', 'b', 'c', 'd']); // 元の配列は変えない
+  items[1].done = true;
+  assert.deepEqual(P.doneLast(items).map((x) => x.id), ['d', 'a', 'b', 'c']);
+  items[0].done = false;
+  assert.deepEqual(P.doneLast(items).map((x) => x.id), ['a', 'd', 'b', 'c']);
+});
+
+test('v17 のデータを開くと、給料日は空(いまと同じ)', () => {
+  const v17 = store.createEmpty(NOW);
+  v17.schemaVersion = 17;
+  delete v17.payments.payday;
+  const res = store.prepare(JSON.parse(JSON.stringify(v17)));
+  assert.equal(res.ok, true);
+  assert.ok(store.SCHEMA_VERSION >= 18);
+  assert.equal(res.data.schemaVersion, store.SCHEMA_VERSION);
+  assert.equal(res.data.payments.payday, null);
+});

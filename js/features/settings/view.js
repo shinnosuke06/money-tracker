@@ -46,6 +46,8 @@
 
       importCard(d),
 
+      paymentsSettingsCard(d),
+
       priceSettingsCard(d),
       irSettingsCard(),
       MT.cardUI ? MT.cardUI.settingsCard() : null,
@@ -260,6 +262,24 @@
   }
 
   // ---- 価格の自動取得(資産管理) ----
+
+  /** 支払い:給料日(これより前に引き落とされる支払いは、来月の分として表示する) */
+  function paymentsSettingsCard(d) {
+    const P = MT.paymentsModel;
+    const dayLabel = (v) => (v === 31 ? '末日' : `${v}日`);
+    const options = [{ value: '', label: 'なし' }, ...Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: dayLabel(i + 1) }))];
+    const sel = MT.forms.selectEl(options, d.payments.payday, { id: 'payday-select', 'aria-label': '給料日' });
+    sel.addEventListener('change', () => {
+      const v = sel.value ? Number(sel.value) : null;
+      if (store.update((x) => P.setPayday(x.payments, v))) toast(v ? `給料日を${dayLabel(v)}にしました` : '給料日をなしにしました');
+    });
+    return h(
+      'section',
+      { class: 'card' },
+      h('h2', { class: 'card-title', text: '支払い' }),
+      MT.forms.field('給料日', sel, '給料日より前に引き落とされる支払いは、来月の分として「来月10日」のように表示します(その月の分は前の月の給料で確保済みとして、「期日を過ぎています」を出しません)。なしにすると、日付だけで表示します。')
+    );
+  }
 
   function priceSettingsCard(d) {
     const A = MT.assetsModel;
