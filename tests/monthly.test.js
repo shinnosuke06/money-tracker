@@ -285,3 +285,84 @@ test('v13 のデータを開くと v14 になり、項目のまとめは空(ま�
   assert.ok(store.SCHEMA_VERSION >= 14);
   assert.ok(res.data.monthly.items.every((it) => it.group === ''));
 });
+
+/** 参考行 3 つと合計の行(架空) */
+function sumFixture() {
+  const { m } = freshMonthly();
+  const a = M.addItem(m, 'cat_invest', '架空証券A損益', { reference: true });
+  const b = M.addItem(m, 'cat_invest', '架空証券B損益', { reference: true });
+  const c = M.addItem(m, 'cat_invest', '架空ポイント運用', { reference: true });
+  const total = M.addItem(m, 'cat_invest', '総含み益', { reference: true });
+  return { m, a, b, c, total };
+}
+
+test('合計の行:選んだ参考行の合計をいつも出す', () => {
+  const { m, a, b, c, total } = sumFixture();
+  const plain = M.addItem(m, 'cat_cash', '架空口座');
+  assert.equal(M.setSumOf(m, plain.id, [a.id]), false); // 参考行でない
+  assert.equal(M.setSumOf(m, total.id, [a.id, b.id, c.id, total.id, plain.id, 'nope']), true);
+  assert.deepEqual(M.findItem(m, total.id).sumOf, [a.id, b.id, c.id]); // 自分・参考行でない・無い項目は外れる
+  assert.equal(M.isSumItem(M.findItem(m, total.id)), true);
+  M.setValue(m, '2026-10', a.id, 1000, '2026-11-01');
+  M.setValue(m, '2026-10', b.id, 2000, '2026-11-02');
+  M.recomputeSums(m);
+  assert.equal(M.getValue(m, '2026-10', total.id), 3000);
+  assert.equal(M.getValue(m, '2026-11', total.id), null);
+  M.setValue(m, '2026-10', c.id, 500, '2026-11-03');
+  M.recomputeSums(m);
+  assert.equal(M.getValue(m, '2026-10', total.id), 3500);
+  // 手では書き込めない
+  M.setValue(m, '2026-10', total.id, 9, '2026-11-04');
+  M.recomputeSums(m);
+  assert.equal(M.getValue(m, '2026-10', total.id), 3500);
+  assert.equal(M.isConfirmed(m, '2026-10', total.id), true);
+  assert.equal(M.isCarried(m, '2026-10', total.id), false);
+  assert.equal(M.findItem(m, total.id).lastUpdated, '2026-11-03');
+  // 合計の行は、ほかの合計の行の元にできない
+  const total2 = M.addItem(m, 'cat_invest', '架空の合計2', { reference: true });
+  assert.equal(M.setSumOf(m, total2.id, [total.id]), true);
+  assert.deepEqual(M.findItem(m, total2.id).sumOf, []);
+  // 「保存して次へ」は合計の行を飛ばす
+  const order = M.displayItems(m).map((it) => it.id);
+  const before = order[order.indexOf(total.id) - 1];
+  assert.notEqual(M.nextItemId(m, before), total.id);
+});
+
+test('合計の行:元の行を消す・参考行をやめると外れる。全部無くなると普通の行', () => {
+  const { m, a, b, c, total } = sumFixture();
+  M.setSumOf(m, total.id, [a.id, b.id, c.id]);
+  M.setValue(m, '2026-10', a.id, 1000, '2026-11-01');
+  M.setValue(m, '2026-10', b.id, 2000, '2026-11-01');
+  M.setValue(m, '2026-10', c.id, 300, '2026-11-01');
+  M.deleteItem(m, b.id);
+  M.recomputeSums(m);
+  assert.deepEqual(M.findItem(m, total.id).sumOf, [a.id, c.id]);
+  assert.equal(M.getValue(m, '2026-10', total.id), 1300);
+  M.setReference(m, a.id, false);
+  M.recomputeSums(m);
+  assert.equal(M.getValue(m, '2026-10', total.id), 300);
+  M.deleteItem(m, c.id);
+  M.recomputeSums(m);
+  assert.equal(M.isSumItem(M.findItem(m, total.id)), false);
+  assert.equal(M.getValue(m, '2026-10', total.id), 300); // 値はそのまま残る
+  // 合計の行を参考行でなくすと、合計の行もやめる
+  const { m: m2, a: a2, total: t2 } = sumFixture();
+  M.setSumOf(m2, t2.id, [a2.id]);
+  M.setReference(m2, t2.id, false);
+  M.recomputeSums(m2);
+  assert.equal(M.isSumItem(M.findItem(m2, t2.id)), false);
+});
+
+test('v18 のデータを開くと、合計の行は無く、表示はいまと同じ', () => {
+  const v18 = store.createEmpty(new Date(2026, 10, 15));
+  v18.schemaVersion = 18;
+  const it = M.addItem(v18.monthly, 'cat_invest', '架空の参考', { reference: true });
+  delete it.sumOf;
+  if (v18.assets) delete v18.assets.settings.reflect.gainMap;
+  const res = store.prepare(JSON.parse(JSON.stringify(v18)));
+  assert.equal(res.ok, true);
+  assert.ok(store.SCHEMA_VERSION >= 19);
+  assert.equal(res.data.schemaVersion, store.SCHEMA_VERSION);
+  assert.deepEqual(res.data.monthly.items.find((x) => x.id === it.id).sumOf, []);
+  if (res.data.assets) assert.deepEqual(res.data.assets.settings.reflect.gainMap, {});
+});

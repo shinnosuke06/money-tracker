@@ -27,16 +27,17 @@
  *   v15 → v16:支払いにカードを使った記録とカードの明細の確認(payments.cardCheck)を追加(js/features/payments/cards-model.js)
  *   v16 → v17:カードの明細の、毎月の支払いの覚えに使う月の範囲(from・until)を追加(js/features/payments/model.js)
  *   v17 → v18:支払いに給料日(payday)を追加(js/features/payments/model.js)
+ *   v18 → v19:月末記録の合計の行(項目の sumOf)と、資産の含み損益の反映先(settings.reflect.gainMap)を追加(js/features/monthly/model.js)
  */
 (function (root) {
   'use strict';
   const MT = (root.MT = root.MT || {});
 
   const APP_ID = 'money-tracker';
-  const SCHEMA_VERSION = 18;
+  const SCHEMA_VERSION = 19;
   // アプリの版。設定に出し、新しい版の確認(js/core/update.js)にも使う。
   // 変更を出すたびに上げ、index.html の各ファイルの ?v= も同じ値にそろえる(テストで確かめる)
-  const APP_VERSION = '2026.11.30-1';
+  const APP_VERSION = '2026.12.01-1';
   const STORAGE_KEY = 'moneyTracker:data';
   const BACKUP_KEY = 'moneyTracker:backup';
   const CORRUPT_PREFIX = 'moneyTracker:corrupt:';

@@ -5,6 +5,7 @@
  *   categories: [{ id, name }],                       // 区分。配列の順番がそのまま表示順
  *   items:      [{ id, categoryId, name, lastUpdated, reference, group }], // 項目。区分内の表示順は配列の順番
  *               // reference = true は「参考行」(含み益など)。記録はするが、小計・総資産には含めない
+ *               // sumOf = [項目 id] が空でなければ「合計の行」(参考行だけ)。選んだ参考行の合計を、保存のたびに計算して values に入れる
  *               // group は「まとめ」の名前(証券会社など。'' はまとめなし)。同じ区分で同じまとめの項目は
  *               // 並びの中で続けて置き、表ではまとめの見出し(小計)の下に内訳として出す
  *   records: {
@@ -194,7 +195,10 @@
   function nextItemId(m, itemId) {
     const list = displayItems(m);
     const i = list.findIndex((it) => it.id === itemId);
-    return i >= 0 && i < list.length - 1 ? list[i + 1].id : null;
+    if (i < 0) return null;
+    // 合計の行は手で入れないので飛ばす
+    const next = list.slice(i + 1).find((it) => !isSumItem(it));
+    return next ? next.id : null;
   }
 
   function getValue(m, ym, itemId) {
@@ -205,6 +209,8 @@
   }
 
   function isConfirmed(m, ym, itemId) {
+    const it = findItem(m, itemId);
+    if (it && isSumItem(it)) return true; // 合計の行は、元の行から計算するので「未確認」にしない
     const r = m.records[ym];
     return !!(r && r.confirmed[itemId]);
   }
@@ -330,7 +336,7 @@
    */
   function setValue(m, ym, itemId, value, today) {
     const item = findItem(m, itemId);
-    if (!item) return;
+    if (!item || isSumItem(item)) return; // 合計の行には書かない(元の行から計算する)
     const r = m.records[ym] || (m.records[ym] = createRecord());
     if (value === null) {
       delete r.values[itemId];
@@ -389,7 +395,7 @@
   /** 項目を足す。reference: true なら参考行(小計・総資産に含めない)。group はまとめの名前 */
   function addItem(m, categoryId, name, { reference = false, group = '' } = {}) {
     if (!findCategory(m, categoryId)) throw new Error('区分が見つかりません');
-    const it = { id: U.uid('itm'), categoryId, name: cleanName(name) || '新しい項目', lastUpdated: null, reference: reference === true, group: cleanName(group) };
+    const it = { id: U.uid('itm'), categoryId, name: cleanName(name) || '新しい項目', lastUpdated: null, reference: reference === true, group: cleanName(group), sumOf: [] };
     m.items.push(it);
     if (it.group) tidyOrder(m);
     return it;
@@ -434,6 +440,52 @@
     U.moveInArray(bl, i, i + dir);
     reorderCategory(m, categoryId, bl.flatMap((b) => b.items));
     return true;
+  }
+
+  // ---- 合計の行 ----
+
+  /** 合計の行か(選んだ参考行の合計を出す行) */
+  const isSumItem = (it) => !!it && Array.isArray(it.sumOf) && it.sumOf.length > 0;
+
+  /** 合計の元にできる行か:参考行で、合計の行でない、自分以外の項目 */
+  const sumSource = (m, selfId, id) => {
+    const x = findItem(m, id);
+    return !!x && x.id !== selfId && x.reference === true && !isSumItem(x);
+  };
+
+  /**
+   * 参考行を合計の行にする(ids は合計する参考行)。参考行でなければ false。
+   * 合計の元にできない行は外し、空になれば合計の行をやめる
+   */
+  function setSumOf(m, id, ids) {
+    const it = findItem(m, id);
+    if (!it || !it.reference) return false;
+    it.sumOf = [...new Set(Array.isArray(ids) ? ids : [])].filter((x) => sumSource(m, id, x));
+    return true;
+  }
+
+  /**
+   * 合計の行の値を、全部の月について計算し直す(保存のたびに呼ぶ)。
+   * 元の行が消えた・参考行でなくなった・合計の行になったものは外し、合計の行が参考行でなくなったら合計の行をやめる。
+   * その月に元の行の値が 1 つでもあれば合計を入れ、無ければ空にする。最終更新日は、元の行のいちばん新しい日
+   */
+  function recomputeSums(m) {
+    for (const it of m.items) if (!Array.isArray(it.sumOf)) it.sumOf = [];
+    const sums = m.items.filter(isSumItem);
+    for (const it of sums) it.sumOf = it.reference ? it.sumOf.filter((x) => sumSource(m, it.id, x)) : [];
+    for (const it of sums) {
+      if (!isSumItem(it)) continue;
+      const src = it.sumOf.map((x) => findItem(m, x));
+      for (const ym of Object.keys(m.records)) {
+        const r = m.records[ym];
+        const vals = it.sumOf.map((x) => r.values[x]).filter((v) => Number.isInteger(v));
+        if (vals.length) r.values[it.id] = vals.reduce((t, v) => t + v, 0);
+        else delete r.values[it.id];
+        delete r.confirmed[it.id];
+      }
+      const dates = src.map((x) => x.lastUpdated).filter(Boolean).sort();
+      if (dates.length) it.lastUpdated = dates[dates.length - 1];
+    }
   }
 
   /** 参考行にする(true)/ 小計・総資産に含める(false) */
@@ -526,6 +578,7 @@
         lastUpdated: U.isDateStr(it.lastUpdated) ? it.lastUpdated : null,
         reference: it.reference === true,
         group: typeof it.group === 'string' ? cleanName(it.group) : '',
+        sumOf: Array.isArray(it.sumOf) ? it.sumOf.filter((x) => typeof x === 'string' && x) : [],
       });
     }
     tidyOrder(out);
@@ -561,7 +614,7 @@
   }
 
   if (MT.store) {
-    MT.store.defineSection('monthly', { create, normalize, hasContent, summarize });
+    MT.store.defineSection('monthly', { create, normalize, hasContent, summarize, finalize: (d) => d.monthly && recomputeSums(d.monthly) });
     // v4 → v5:月末記録の参考行(reference)と、取り込みの履歴(imports)を足す。
     // どちらも読み込み時の点検(normalize)で既定値が入るので、ここでは版だけ上げる。
     MT.store.addMigration(4, (d) => {
@@ -572,6 +625,14 @@
     // 読み込み時の点検(normalize)で '' が入るので、ここでは版だけ上げる(古い版のアプリがまとめを消さないように)
     MT.store.addMigration(13, (d) => {
       d.schemaVersion = 14;
+      return d;
+    });
+    // v18 → v19:月末記録の合計の行(項目の sumOf)と、資産の含み損益の反映先(settings.reflect.gainMap)を足す。いまの表示はそのまま
+    MT.store.addMigration(18, (d) => {
+      if (d.monthly && Array.isArray(d.monthly.items)) for (const it of d.monthly.items) if (it && typeof it === 'object') it.sumOf = [];
+      const r = d.assets && d.assets.settings && d.assets.settings.reflect;
+      if (r && typeof r === 'object') r.gainMap = {};
+      d.schemaVersion = 19;
       return d;
     });
   }
@@ -625,6 +686,9 @@
     renameGroup,
     moveGroup,
     setReference,
+    isSumItem,
+    setSumOf,
+    recomputeSums,
     renameItem,
     moveItem,
     changeItemCategory,

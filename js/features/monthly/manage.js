@@ -7,7 +7,7 @@
   const MT = root.MT;
   const M = MT.monthlyModel;
   const store = MT.store;
-  const { h, icon, btn, confirmDialog, promptDialog, actionSheet, toast } = MT.ui;
+  const { h, icon, btn, confirmDialog, promptDialog, actionSheet, toast, openSheet } = MT.ui;
 
   const monthly = () => store.get().monthly;
   let pendingFocus = null; // 並べ替え後に、押したボタンへフォーカスを戻す
@@ -107,7 +107,7 @@
           'button',
           { type: 'button', class: 'edit-name', onClick: () => renameItemFlow(it) },
           it.name,
-          it.reference ? h('small', { class: 'edit-sub', text: '参考行(小計・総資産に含めない)' }) : null,
+          it.reference ? h('small', { class: 'edit-sub', text: M.isSumItem(it) ? `合計の行(${sumNames(it)}の合計)` : '参考行(小計・総資産に含めない)' }) : null,
           isPaymentAccount(it.id) ? h('small', { class: 'edit-sub', text: '支払いの口座' }) : null
         ),
         moveButtons('item', it.id, isFirst, isLast, it.name),
@@ -239,8 +239,59 @@
             if (store.update((d) => M.setReference(d.monthly, it.id, !it.reference))) toast(it.reference ? '小計・総資産に含めます' : '参考行にしました(合計には含めません)');
           },
         },
+        it.reference && !M.isSumItem(it) ? { label: '合計の行にする(選んだ参考行の合計を出す)', onSelect: () => sumFlow(it) } : null,
+        M.isSumItem(it) ? { label: '合計する行を選び直す', onSelect: () => sumFlow(it) } : null,
+        M.isSumItem(it)
+          ? {
+              label: '合計の行をやめる(手で入れる行に戻す)',
+              onSelect: () => {
+                if (store.update((d) => M.setSumOf(d.monthly, it.id, []))) toast('合計の行をやめました(いまの数字は残ります)');
+              },
+            }
+          : null,
         { label: '項目を削除', danger: true, onSelect: () => deleteItemFlow(it) },
       ],
+    });
+  }
+
+  // ---- 合計の行 ----
+
+  /** 合計の行の元の行の名前 */
+  function sumNames(it) {
+    const m = monthly();
+    return it.sumOf
+      .map((id) => (M.findItem(m, id) || {}).name)
+      .filter(Boolean)
+      .join('・');
+  }
+
+  /** 合計する参考行を選ぶ(合計の行にする・選び直す) */
+  function sumFlow(it) {
+    const m = monthly();
+    const candidates = M.referenceItems(m).filter((x) => x.id !== it.id && !M.isSumItem(x));
+    const s = openSheet({ title: '合計する行を選ぶ', description: `「${it.name}」に、選んだ参考行の合計を毎月自動で出します。この行には手で数字を入れられなくなります。`, className: 'sheet-form' });
+    if (!candidates.length) {
+      s.body.append(h('p', { class: 'sheet-text', text: '合計できる参考行がありません。先に参考行を足してください。' }));
+      s.foot.append(btn('閉じる', { onClick: () => s.close() }));
+      return;
+    }
+    const boxes = candidates.map((x) => ({ id: x.id, box: MT.forms.checkbox(x.name, it.sumOf.includes(x.id)) }));
+    const hasValues = !M.isSumItem(it) && M.months(m).some((ym) => M.getValue(m, ym, it.id) !== null);
+    const err = MT.forms.errorLine();
+    s.body.append(
+      h('div', { class: 'check-list' }, boxes.map((b) => b.box.el)),
+      hasValues ? h('p', { class: 'form-hint', text: 'この行に入っている数字は、合計に置き換わります。' }) : '',
+      err.el
+    );
+    MT.forms.formFoot(s, {
+      onSave: () => {
+        const ids = boxes.filter((b) => b.box.input.checked).map((b) => b.id);
+        if (!ids.length) return err.show('合計する行を 1 つ以上選んでください');
+        if (store.update((d) => M.setSumOf(d.monthly, it.id, ids))) {
+          s.close();
+          toast(`「${it.name}」を合計の行にしました`);
+        }
+      },
     });
   }
 
