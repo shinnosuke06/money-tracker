@@ -303,6 +303,7 @@
     const manualIds = new Set(a.manual.map((m) => m.id));
     const r = a.settings.reflect;
     for (const k of Object.keys(r.map)) if (!items.has(r.map[k])) delete r.map[k];
+    if (r.gainMap) for (const k of Object.keys(r.gainMap)) if (!items.has(r.gainMap[k])) delete r.gainMap[k];
     for (const k of Object.keys(r.manualMap)) if (!items.has(r.manualMap[k]) || !manualIds.has(k)) delete r.manualMap[k];
   }
 
@@ -838,43 +839,58 @@
         if (r.source !== 'holding') continue;
         if (!brokerOrder.includes(r.broker)) brokerOrder.push(r.broker);
         const key = brokerTypeKey(r.broker, r.kind);
-        if (!map.has(key)) map.set(key, { key, label: `${r.broker}・${label(TYPES, r.kind)}`, value: 0, missing: 0, broker: r.broker, type: r.kind });
+        if (!map.has(key)) map.set(key, { key, label: `${r.broker}・${label(TYPES, r.kind)}`, value: 0, gain: 0, missing: 0, broker: r.broker, type: r.kind });
         const g = map.get(key);
         if (r.missing) g.missing++;
-        else g.value += r.value;
+        else {
+          g.value += r.value;
+          g.gain += r.gain;
+        }
       }
       const typeOrder = (t) => TYPES.findIndex((x) => x.id === t);
       const sorted = [...map.values()].sort((x, y) => brokerOrder.indexOf(x.broker) - brokerOrder.indexOf(y.broker) || typeOrder(x.type) - typeOrder(y.type));
-      for (const g of sorted) groups.push({ key: g.key, label: g.label, value: g.value, missing: g.missing });
+      for (const g of sorted) groups.push({ key: g.key, label: g.label, value: g.value, gain: g.gain, missing: g.missing });
     } else {
       const source = by === 'account' ? s.byAccount : s.byBroker;
       for (const [key, g] of source) {
         if (key === 'manual' || key === MANUAL_BROKER) continue;
-        groups.push({ key, label: by === 'account' ? label(ACCOUNTS, key) : key, value: g.value, missing: g.missing });
+        groups.push({ key, label: by === 'account' ? label(ACCOUNTS, key) : key, value: g.value, gain: g.gain, missing: g.missing });
       }
     }
     const manual = a.manual.map((m) => ({ key: m.id, label: m.name, value: m.value, missing: 0 }));
     return { groups, manual };
   }
 
-  /** 反映の予定:月末記録の項目ごとに、足し合わせた評価額 */
+  /**
+   * 反映の予定:月末記録の項目ごとに、足し合わせた評価額(map・manualMap)と含み損益(gainMap)。
+   * 含み損益の反映先は任意なので、無いまとまりは unmapped に入れない。価格の無い銘柄の数は、まとまりごとに 1 回だけ数える
+   */
   function reflectPlan(d, ym) {
     const a = d.assets;
     const { groups, manual } = reflectGroups(a);
     const r = a.settings.reflect;
     const targets = new Map();
     const unmapped = [];
+    const counted = new Set();
     let missing = 0;
-    const put = (itemId, g) => {
-      if (!itemId || !MM.findItem(d.monthly, itemId)) return unmapped.push(g.label);
+    const add = (itemId, g, amount, source) => {
       if (!targets.has(itemId)) targets.set(itemId, { itemId, to: 0, sources: [] });
       const t = targets.get(itemId);
-      t.to += g.value;
-      t.sources.push(g.label);
-      missing += g.missing;
+      t.to += amount;
+      t.sources.push(source);
+      if (!counted.has(g.key)) {
+        counted.add(g.key);
+        missing += g.missing;
+      }
+    };
+    const put = (itemId, g) => {
+      if (!itemId || !MM.findItem(d.monthly, itemId)) return unmapped.push(g.label);
+      add(itemId, g, g.value, g.label);
     };
     for (const g of groups) put(r.map[g.key], g);
     for (const g of manual) if (r.manualMap[g.key]) put(r.manualMap[g.key], g);
+    const gm = r.gainMap || {};
+    for (const g of groups) if (gm[g.key] && MM.findItem(d.monthly, gm[g.key])) add(gm[g.key], g, g.gain, `${g.label}・含み損益`);
     const out = [...targets.values()].map((t) => ({ ...t, name: MM.findItem(d.monthly, t.itemId).name, from: MM.getValue(d.monthly, ym, t.itemId) }));
     return { rows: out, unmapped, missing };
   }

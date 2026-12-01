@@ -335,13 +335,44 @@ test('月末記録への反映:口座区分ごと/証券会社ごとに、対応
   assert.deepEqual(p2.unmapped, ['証券B']);
 });
 
+test('月末記録への反映:証券会社ごとの含み損益を、選んだ参考行に書き込む', () => {
+  const { d, a } = fixture();
+  const gA = M.addItem(d.monthly, 'cat_invest', '架空証券A損益', { reference: true });
+  const gB = M.addItem(d.monthly, 'cat_invest', '架空証券B損益', { reference: true });
+  const tot = M.addItem(d.monthly, 'cat_invest', '総含み益', { reference: true });
+  M.setSumOf(d.monthly, tot.id, [gA.id, gB.id]);
+  a.settings.reflect = { groupBy: 'broker', map: {}, manualMap: {}, gainMap: { 証券A: gA.id, 証券B: gB.id } };
+  // 期待値:証券ごとに、価格のある保有の含み損益を足す
+  const gainOf = (broker) => A.summary(a).rows.filter((r) => r.source === 'holding' && r.broker === broker && !r.missing).reduce((t, r) => t + r.gain, 0);
+  const plan = A.reflectPlan(d, '2026-11');
+  const row = plan.rows.find((r) => r.itemId === gA.id);
+  assert.equal(row.to, gainOf('証券A'));
+  assert.deepEqual(row.sources, ['証券A・含み損益']);
+  assert.deepEqual(plan.unmapped, ['証券A', '証券B']); // 評価額の反映先が無いまとまり(含み損益は任意なので数えない)
+  A.reflectToMonthly(d, '2026-11', '2026-11-30');
+  M.recomputeSums(d.monthly);
+  assert.equal(M.getValue(d.monthly, '2026-11', gA.id), gainOf('証券A'));
+  assert.equal(M.getValue(d.monthly, '2026-11', gB.id), gainOf('証券B'));
+  assert.equal(M.getValue(d.monthly, '2026-11', tot.id), gainOf('証券A') + gainOf('証券B'));
+  // 証券会社×種別でも、まとまりごとに含み損益がある
+  a.settings.reflect.groupBy = 'brokerType';
+  const groups = A.reflectGroups(a).groups;
+  assert.equal(groups.filter((g) => g.key.startsWith('証券A|')).reduce((t, g) => t + g.gain, 0), gainOf('証券A'));
+  // いまの形(gainMap なし)でも動き、含み損益の行は出ない
+  a.settings.reflect = { groupBy: 'broker', map: { 証券A: gA.id }, manualMap: {} };
+  const p2 = A.reflectPlan(d, '2026-11');
+  assert.deepEqual(p2.rows.map((r) => r.sources), [['証券A']]);
+});
+
 test('反映先の項目を月末記録で消すと、対応が外れる', () => {
   const { d, a } = fixture();
   const item = M.addItem(d.monthly, 'cat_invest', '架空証券');
   a.settings.reflect.map = { 証券A: item.id };
+  a.settings.reflect.gainMap = { 証券B: item.id };
   M.deleteItem(d.monthly, item.id);
   A.finalize(d);
   assert.deepEqual(a.settings.reflect.map, {});
+  assert.deepEqual(a.settings.reflect.gainMap, {});
 });
 
 test('価格取得の URL とキーは別の場所に保存し、書き出しには既定で含めない', () => {
