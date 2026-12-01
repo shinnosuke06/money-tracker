@@ -31,7 +31,8 @@
  *   ir: { watch, seen, since, manualEarnings },  // 開示・決算(気になる銘柄・見た開示など)。中身は js/features/assets/ir-model.js
  *   fx: { rate, source, at },         // 直近の更新で使った USD/JPY(auto / manual)
  *   lastUpdateAt,
- *   settings: { taxRate, fxManual, fxCode, reflect: { groupBy, map, manualMap } },
+ *   settings: { taxRate, fxManual, fxCode, reflect: { groupBy, map, manualMap, gainMap } },
+ *       // gainMap:まとまりのキー → 含み損益を書き込む月末記録の項目(参考行など)
  *       // groupBy:broker(証券会社ごと)/ account(口座区分ごと)/ brokerType(証券会社×種別)
  *   recent: { broker, account, type } // 前回の入力(追加のときの初期値)
  * }
@@ -107,7 +108,7 @@
       ir: MT.assetIr ? MT.assetIr.create() : { watch: [], seen: [], since: {}, manualEarnings: {} },
       fx: { rate: null, source: null, at: null },
       lastUpdateAt: null,
-      settings: { taxRate: DEFAULT_TAX, fxManual: null, fxCode: 'USDJPY', reflect: { groupBy: 'broker', map: {}, manualMap: {} } },
+      settings: { taxRate: DEFAULT_TAX, fxManual: null, fxCode: 'USDJPY', reflect: { groupBy: 'broker', map: {}, manualMap: {}, gainMap: {} } },
       recent: { broker: '', account: 'tokutei', type: 'jp' },
     };
   }
@@ -287,7 +288,7 @@
       taxRate: typeof s.taxRate === 'number' && s.taxRate >= 0 && s.taxRate < 1 ? s.taxRate : DEFAULT_TAX,
       fxManual: num(s.fxManual) || null,
       fxCode: text(s.fxCode, 20) || 'USDJPY',
-      reflect: { groupBy: oneOf(REFLECT_GROUPS, r.groupBy, 'broker'), map: strMap(r.map), manualMap: strMap(r.manualMap) },
+      reflect: { groupBy: oneOf(REFLECT_GROUPS, r.groupBy, 'broker'), map: strMap(r.map), manualMap: strMap(r.manualMap), gainMap: strMap(r.gainMap) },
     };
     const rec = raw.recent && typeof raw.recent === 'object' ? raw.recent : {};
     a.recent = { broker: text(rec.broker), account: oneOf(ACCOUNTS, rec.account, 'tokutei'), type: oneOf(TYPES, rec.type, 'jp') };
