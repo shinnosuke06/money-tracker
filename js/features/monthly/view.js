@@ -391,7 +391,9 @@
 
   function renderItemRow(m, months, it, isStale, { child = false } = {}) {
     const meta = [];
-    if (isStale) meta.push(h('span', { class: 'badge-stale', text: '未更新' }));
+    const sum = M.isSumItem(it);
+    if (sum) meta.push(h('span', { class: 'badge-sum', text: '合計の行' }));
+    else if (isStale) meta.push(h('span', { class: 'badge-stale', text: '未更新' }));
     meta.push(h('span', { text: it.lastUpdated ? `最終 ${U.shortDate(it.lastUpdated)}` : '未入力' }));
     return h(
       'tr',
@@ -417,8 +419,8 @@
             {
               type: 'button',
               class: cls.join(' '),
-              dataset: { action: 'input', ym, item: it.id },
-              'aria-label': `${it.name} ${U.ymLabel(ym)}末 ${desc}`,
+              dataset: { action: sum ? 'sum' : 'input', ym, item: it.id },
+              'aria-label': `${it.name} ${U.ymLabel(ym)}末 ${desc}${sum ? '(合計の行)' : ''}`,
             },
             v === null ? '—' : U.yen(v)
           )
@@ -433,8 +435,18 @@
     const { action, ym, item, key } = b.dataset;
     if (action === 'group') toggleGroup(key);
     else if (action === 'input') openInputSheet(ym, item);
+    else if (action === 'sum') sumNotice(item);
     else if (action === 'month') openMonthMenu(ym);
     else if (action === 'memo') openMemoSheet(ym);
+  }
+
+  /** 合計の行を押したとき:手では入れられないことと、元の行を伝える */
+  function sumNotice(itemId) {
+    const m = store.get().monthly;
+    const it = M.findItem(m, itemId);
+    if (!it) return;
+    const names = it.sumOf.map((id) => (M.findItem(m, id) || {}).name).filter(Boolean);
+    toast(`合計の行です。元の行(${names.join('・')})を直すと変わります`);
   }
 
   function restoreTableScroll(card) {

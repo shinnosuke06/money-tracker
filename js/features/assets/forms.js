@@ -538,7 +538,7 @@
     const cur = U.currentYM();
     const prev = U.ymAdd(cur, -1);
     let target = cur;
-    const s = openSheet({ title: '月末記録に反映', description: '資産の評価額を、反映先の月末記録の項目に書き込みます。', className: 'sheet-form' });
+    const s = openSheet({ title: '月末記録に反映', description: '資産の評価額(と、選んでいれば含み損益)を、反映先の月末記録の項目に書き込みます。', className: 'sheet-form' });
     const pick = MT.forms.segmented(
       [
         { value: cur, label: `${U.ymLabel(cur)}末` },
@@ -601,10 +601,18 @@
     const d = store.get();
     const a = d.assets;
     const r = JSON.parse(JSON.stringify(a.settings.reflect));
-    const s = openSheet({ title: '月末記録への反映先', description: 'まとまりごとに、書き込む月末記録の項目を選びます。同じ項目を選ぶと合計して書き込みます。「証券会社×種別」は、証券会社ごとに国内株・米国株・投資信託を分けます。', className: 'sheet-form' });
+    const s = openSheet({ title: '月末記録への反映先', description: 'まとまりごとに、書き込む月末記録の項目を選びます。同じ項目を選ぶと合計して書き込みます。「証券会社×種別」は、証券会社ごとに国内株・米国株・投資信託を分けます。含み損益(評価額 − 取得額)は、別の行(参考行など)に書き込めます。', className: 'sheet-form' });
+    // 合計の行は書き込めないので選べない
     const itemOptions = [{ value: '', label: '反映しない' }].concat(
-      MM.groups(d.monthly).flatMap((g) => g.items.map((it) => ({ value: it.id, label: `${g.category.name} / ${it.name}` })))
+      MM.groups(d.monthly).flatMap((g) => g.items.filter((it) => !MM.isSumItem(it)).map((it) => ({ value: it.id, label: `${g.category.name} / ${it.name}` })))
     );
+    // 含み損益は参考行を先に
+    const refs = MM.referenceItems(d.monthly).filter((it) => !MM.isSumItem(it));
+    const gainOptions = [{ value: '', label: '入れない' }].concat(
+      refs.map((it) => ({ value: it.id, label: `参考 / ${it.name}` })),
+      itemOptions.slice(1).filter((o) => !refs.some((x) => x.id === o.value))
+    );
+    if (!r.gainMap) r.gainMap = {};
     const list = h('div', { class: 'map-list' });
     const by = MT.forms.segmented(
       A.REFLECT_GROUPS.map((g) => ({ value: g.id, label: g.label })),
@@ -622,13 +630,19 @@
       sel.addEventListener('change', () => onChange(sel.value));
       return h('div', { class: 'map-row' }, h('span', { class: 'map-label', text: labelText }), sel);
     }
+    /** まとまりの含み損益を書き込む行 */
+    function gainRow(g) {
+      const sel = selectEl(gainOptions, r.gainMap[g.key] || '', { 'aria-label': `${g.label}の含み損益の反映先` });
+      sel.addEventListener('change', () => (sel.value ? (r.gainMap[g.key] = sel.value) : delete r.gainMap[g.key]));
+      return h('div', { class: 'map-row map-row-sub' }, h('span', { class: 'map-label', text: `${g.label}の含み損益` }), sel);
+    }
     function draw() {
       const tmp = { ...a, settings: { ...a.settings, reflect: r } };
       const { groups, manual } = A.reflectGroups(tmp);
       list.replaceChildren();
       add(
         list,
-        groups.length ? groups.map((g) => row(g.label, r.map[g.key], (v) => (v ? (r.map[g.key] = v) : delete r.map[g.key]))) : h('p', { class: 'form-hint', text: '銘柄がまだありません。' }),
+        groups.length ? groups.map((g) => [row(g.label, r.map[g.key], (v) => (v ? (r.map[g.key] = v) : delete r.map[g.key])), gainRow(g)]) : h('p', { class: 'form-hint', text: '銘柄がまだありません。' }),
         manual.length ? [h('h3', { class: 'form-section-title', text: '手入力の資産' }), manual.map((g) => row(g.label, r.manualMap[g.key], (v) => (v ? (r.manualMap[g.key] = v) : delete r.manualMap[g.key])))] : null
       );
     }
