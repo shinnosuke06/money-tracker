@@ -874,10 +874,11 @@
     const counted = new Set();
     let missing = 0;
     const add = (itemId, g, amount, source) => {
-      if (!targets.has(itemId)) targets.set(itemId, { itemId, to: 0, sources: [] });
+      if (!targets.has(itemId)) targets.set(itemId, { itemId, to: 0, sources: [], missing: 0 });
       const t = targets.get(itemId);
       t.to += amount;
       t.sources.push(source);
+      t.missing += g.missing || 0; // その行のもとのまとまりの、価格の無い銘柄の数
       if (!counted.has(g.key)) {
         counted.add(g.key);
         missing += g.missing;
@@ -893,6 +894,38 @@
     for (const g of groups) if (gm[g.key] && MM.findItem(d.monthly, gm[g.key])) add(gm[g.key], g, g.gain, `${g.label}・含み損益`);
     const out = [...targets.values()].map((t) => ({ ...t, name: MM.findItem(d.monthly, t.itemId).name, from: MM.getValue(d.monthly, ym, t.itemId) }));
     return { rows: out, unmapped, missing };
+  }
+
+  /**
+   * 開いたときの自動の反映の予定:今月の列で、書き換える行(changes)と、価格の無い銘柄を含むので書かない行の名前(skipped)。
+   * 合計の行には書かない。値が同じで確認済みの行は書かない
+   */
+  function autoReflectPlan(d, now = new Date()) {
+    const ym = U.currentYM(now);
+    const plan = reflectPlan(d, ym);
+    const writable = plan.rows.filter((r) => !MM.isSumItem(MM.findItem(d.monthly, r.itemId)));
+    return {
+      ym,
+      changes: writable.filter((r) => !r.missing && (r.from !== r.to || !MM.isConfirmed(d.monthly, ym, r.itemId))),
+      skipped: writable.filter((r) => r.missing).map((r) => r.name),
+    };
+  }
+
+  /** 開いたときの自動の反映:今月の列だけ書く(無ければ前の月をコピーして作る)。前の月の列は変えない */
+  function autoReflect(d, now = new Date()) {
+    const { ym, changes, skipped } = autoReflectPlan(d, now);
+    if (!changes.length) return { written: 0, created: false, skipped };
+    const created = !d.monthly.records[ym];
+    if (created) MM.addMonth(d.monthly, ym, { copy: true });
+    const today = U.todayStr(now);
+    for (const r of changes) MM.setValue(d.monthly, ym, r.itemId, r.to, today);
+    return { written: changes.length, created, skipped };
+  }
+
+  /** 「未確定有」の行:反映先のうち、いま価格の無い銘柄を含む行(合計の行は除く) */
+  function reflectMissingItems(d, now = new Date()) {
+    const plan = reflectPlan(d, U.currentYM(now));
+    return new Set(plan.rows.filter((r) => r.missing && !MM.isSumItem(MM.findItem(d.monthly, r.itemId))).map((r) => r.itemId));
   }
 
   function reflectToMonthly(d, ym, today) {
@@ -1003,5 +1036,8 @@
     reflectGroups,
     reflectPlan,
     reflectToMonthly,
+    autoReflectPlan,
+    autoReflect,
+    reflectMissingItems,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

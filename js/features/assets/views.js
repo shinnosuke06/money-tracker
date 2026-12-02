@@ -138,6 +138,7 @@
         }
         A.applyPriceReport(d.assets, report, now);
       });
+      if (MT.assetsAuto) MT.assetsAuto.maybeReflect(); // 新しい価格で、月末記録の今月の列も
       if (created.length) toast(`株の変更のお知らせが ${created.length}件あります(資産のいちばん上)`, { duration: 5000 });
       if (auto) toast(c.failed.length ? `価格を自動で更新しました(${c.ok}件。取れなかったもの ${c.failed.length}件)` : `価格を自動で更新しました(${c.ok}件)`, { duration: 3200 });
       else if (c.failed.length || report.messages.length) F.openPriceReport(report);

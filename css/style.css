@@ -741,6 +741,19 @@ button {
   color: var(--text-3);
 }
 
+/* 月末記録の「未確定有」(株価が取れていない銘柄があり、自動で入れていない反映先の行) */
+.badge-unconfirmed {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--negative-soft);
+  color: var(--negative);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  white-space: nowrap;
+}
 /* 月末記録の合計の行(選んだ参考行の合計。手では入れない) */
 .badge-sum {
   display: inline-flex;

@@ -364,6 +364,51 @@ test('月末記録への反映:証券会社ごとの含み損益を、選んだ�
   assert.deepEqual(p2.rows.map((r) => r.sources), [['証券A']]);
 });
 
+test('開いたときの自動の反映:今月の列だけ書く・無ければ作る・価格の無い行は書かない', () => {
+  const { d, a } = fixture();
+  const now = new Date(2026, 10, 5); // 11/5
+  // 反映先が無いときは何もしない(列も作らない)
+  assert.deepEqual(A.autoReflect(d, now), { written: 0, created: false, skipped: [] });
+  assert.equal(d.monthly.records['2026-11'], undefined);
+  const vA = M.addItem(d.monthly, 'cat_invest', '架空証券A');
+  const vB = M.addItem(d.monthly, 'cat_invest', '架空証券B');
+  const gA = M.addItem(d.monthly, 'cat_invest', '架空証券A損益', { reference: true });
+  const tot = M.addItem(d.monthly, 'cat_invest', '架空の合計', { reference: true });
+  M.setSumOf(d.monthly, tot.id, [gA.id]);
+  // 証券B には価格の無い銘柄がある。合計の行を反映先にしていても書かない
+  a.settings.reflect = { groupBy: 'broker', map: { 証券A: vA.id, 証券B: vB.id }, manualMap: {}, gainMap: { 証券A: gA.id, 証券B: tot.id } };
+  M.setValue(d.monthly, '2026-10', vA.id, 1, '2026-10-31');
+  const plan = A.reflectPlan(d, '2026-11');
+  const to = (id) => plan.rows.find((r) => r.itemId === id).to;
+  assert.equal(plan.rows.find((r) => r.itemId === vB.id).missing, 1);
+  const res = A.autoReflect(d, now);
+  assert.deepEqual(res, { written: 2, created: true, skipped: ['架空証券B'] });
+  assert.equal(M.getValue(d.monthly, '2026-11', vA.id), to(vA.id));
+  assert.equal(M.getValue(d.monthly, '2026-11', gA.id), to(gA.id));
+  assert.equal(M.getValue(d.monthly, '2026-11', vB.id), null);
+  assert.equal(M.getValue(d.monthly, '2026-10', vA.id), 1); // 前の月の列はそのまま
+  assert.equal(M.isConfirmed(d.monthly, '2026-11', vA.id), true);
+  assert.deepEqual([...A.reflectMissingItems(d, now)], [vB.id]);
+  // もう一度:変わらなければ何も書かない
+  assert.deepEqual(A.autoReflect(d, now), { written: 0, created: false, skipped: ['架空証券B'] });
+  // 価格が 1 つも無い:何も書かず、反映先の行は全部「未確定有」
+  for (const h of a.holdings) Object.assign(h, { price: null, priceUsd: null });
+  const before = M.getValue(d.monthly, '2026-11', vA.id);
+  assert.equal(A.autoReflect(d, new Date(2026, 10, 6)).written, 0);
+  assert.equal(M.getValue(d.monthly, '2026-11', vA.id), before);
+  assert.deepEqual(new Set(A.reflectMissingItems(d, now)), new Set([vA.id, vB.id, gA.id]));
+  // 月が変わって開いた:前の月(11 月)は変えず、12 月の列を作って書く
+  const { d: d2, a: a2 } = fixture();
+  const w = M.addItem(d2.monthly, 'cat_invest', '架空証券A');
+  a2.settings.reflect = { groupBy: 'broker', map: { 証券A: w.id }, manualMap: {}, gainMap: {} };
+  A.autoReflect(d2, new Date(2026, 10, 30));
+  const nov = M.getValue(d2.monthly, '2026-11', w.id);
+  a2.holdings.find((h) => h.id === 'x').price = 2000;
+  assert.equal(A.autoReflect(d2, new Date(2026, 11, 1)).created, true);
+  assert.equal(M.getValue(d2.monthly, '2026-11', w.id), nov);
+  assert.equal(M.getValue(d2.monthly, '2026-12', w.id), nov + 100 * (2000 - 1800));
+});
+
 test('反映先の項目を月末記録で消すと、対応が外れる', () => {
   const { d, a } = fixture();
   const item = M.addItem(d.monthly, 'cat_invest', '架空証券');
