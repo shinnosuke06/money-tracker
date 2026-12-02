@@ -647,10 +647,16 @@
       );
     }
     draw();
-    s.body.append(field('まとめ方', by.el), list);
+    const auto = MT.forms.checkbox('アプリを開いたとき・価格を更新したあとに、今月の列へ自動で反映する(この端末。前の月の列は変えません)', !MT.assetsAuto || MT.assetsAuto.reflectEnabled());
+    auto.input.id = 'auto-reflect';
+    s.body.append(field('まとめ方', by.el), list, auto.el, h('p', { class: 'form-hint', text: '価格が取れていない銘柄を含む行は書き換えず、月末記録に赤字で「未確定有」と出します。反映先にした行の今月の数字は、手で直しても次に開いたときに書き直されます。' }));
     formFoot(s, {
       onSave: () => {
         if (store.update((dd) => (dd.assets.settings.reflect = r))) {
+          if (MT.assetsAuto) {
+            MT.assetsAuto.setReflectEnabled(auto.input.checked);
+            MT.assetsAuto.maybeReflect();
+          }
           s.close();
           toast('反映先を保存しました');
           if (onSaved) onSaved();

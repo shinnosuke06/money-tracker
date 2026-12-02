@@ -18,6 +18,7 @@
     scrollLeft: null, // 表の横スクロール位置(null なら右端=最新へ)
     focusYM: null, // 次の描画でこの月が見えるようにスクロール
     focusGroup: null, // 次の描画でフォーカスを戻す、まとめの見出しのキー
+    latestYM: null, // 前の描画のいちばん新しい月(新しい月が増えたら右端=最新へ)
   };
 
   const monthly = () => store.get().monthly;
@@ -191,6 +192,8 @@
   function renderTableCard(m, months) {
     const latest = months[months.length - 1];
     const stale = M.staleItemIds(m);
+    // 株価が取れていない銘柄を含む反映先の行(自動で入れていない)
+    const unconf = MT.assetsModel && MT.assetsModel.reflectMissingItems ? MT.assetsModel.reflectMissingItems(store.get()) : new Set();
     const groups = M.groups(m);
 
     const headRow = h(
@@ -240,13 +243,14 @@
       }
       for (const b of M.blocks(counted)) {
         if (!b.group) {
-          rows.push(renderItemRow(m, months, b.items[0], stale.has(b.items[0].id)));
+          rows.push(renderItemRow(m, months, b.items[0], stale.has(b.items[0].id), { unconfirmed: unconf.has(b.items[0].id) }));
           continue;
         }
         // まとめ(証券会社など):見出しに小計、その下に内訳。見出しを押すとたたむ
         const key = groupKey(g.category.id, b.group);
         const open = !isCollapsed(key);
         const staleIn = b.items.filter((it) => stale.has(it.id)).length;
+        const unconfIn = b.items.filter((it) => unconf.has(it.id)).length;
         rows.push(
           h(
             'tr',
@@ -271,7 +275,7 @@
                   h(
                     'span',
                     { class: 'item-meta' },
-                    !open && staleIn ? h('span', { class: 'badge-stale', text: `未更新 ${staleIn}` }) : null,
+                    !open && unconfIn ? h('span', { class: 'badge-unconfirmed', text: '未確定有' }) : !open && staleIn ? h('span', { class: 'badge-stale', text: `未更新 ${staleIn}` }) : null,
                     h('span', { text: `内訳 ${b.items.length}件` })
                   )
                 )
@@ -280,7 +284,7 @@
             months.map((ym) => h('td', { class: 'col-month num', text: U.yen(M.groupTotal(m, ym, g.category.id, b.group)) }))
           )
         );
-        if (open) for (const it of b.items) rows.push(renderItemRow(m, months, it, stale.has(it.id), { child: true }));
+        if (open) for (const it of b.items) rows.push(renderItemRow(m, months, it, stale.has(it.id), { child: true, unconfirmed: unconf.has(it.id) }));
       }
     }
 
@@ -316,7 +320,7 @@
           months.map(() => h('td', { class: 'col-month' }))
         )
       );
-      for (const it of refs) rows.push(renderItemRow(m, months, it, stale.has(it.id)));
+      for (const it of refs) rows.push(renderItemRow(m, months, it, stale.has(it.id), { unconfirmed: unconf.has(it.id) }));
     }
     rows.push(
       h(
@@ -366,6 +370,7 @@
         { class: 'grid-legend' },
         h('span', { class: 'legend-item' }, h('span', { class: 'dot-carried', 'aria-hidden': 'true' }), '前月からのコピー(未確認)'),
         h('span', { class: 'legend-item' }, h('span', { class: 'badge-stale', text: '未更新' }), `${U.monthLabel(latest)}にまだ入力していない項目`),
+        unconf.size ? h('span', { class: 'legend-item' }, h('span', { class: 'badge-unconfirmed', text: '未確定有' }), '株価が取れていない銘柄があり、自動で入れていない項目') : null,
         h('span', { class: 'legend-item', text: 'セルをタップして入力・月名をタップでメニュー' })
       )
     );
@@ -389,10 +394,11 @@
     MT.app.rerender();
   }
 
-  function renderItemRow(m, months, it, isStale, { child = false } = {}) {
+  function renderItemRow(m, months, it, isStale, { child = false, unconfirmed = false } = {}) {
     const meta = [];
     const sum = M.isSumItem(it);
     if (sum) meta.push(h('span', { class: 'badge-sum', text: '合計の行' }));
+    else if (unconfirmed) meta.push(h('span', { class: 'badge-unconfirmed', text: '未確定有' }));
     else if (isStale) meta.push(h('span', { class: 'badge-stale', text: '未更新' }));
     meta.push(h('span', { text: it.lastUpdated ? `最終 ${U.shortDate(it.lastUpdated)}` : '未入力' }));
     return h(
@@ -451,6 +457,10 @@
 
   function restoreTableScroll(card) {
     const wrap = card.querySelector('.grid-wrap');
+    const monthBtns = card.querySelectorAll('.month-btn[data-ym]');
+    const latest = monthBtns.length ? monthBtns[monthBtns.length - 1].dataset.ym : null;
+    const newMonth = !!state.latestYM && !!latest && latest !== state.latestYM; // 自動の反映などで新しい月ができた
+    state.latestYM = latest;
     if (state.focusYM) {
       const monthBtn = card.querySelector(`.month-btn[data-ym="${state.focusYM}"]`);
       const corner = card.querySelector('.col-corner');
@@ -462,7 +472,7 @@
         else if (wrap.scrollLeft < right) wrap.scrollLeft = right;
       }
       state.focusYM = null;
-    } else if (state.scrollLeft === null) {
+    } else if (state.scrollLeft === null || newMonth) {
       wrap.scrollLeft = wrap.scrollWidth;
     } else {
       wrap.scrollLeft = state.scrollLeft;
