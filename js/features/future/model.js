@@ -605,7 +605,8 @@
         yearly,
         oneTime,
         expense,
-        flow: income - expense - oneTime,
+        balance: income - living - loans - yearly - oneTime, // 収支:積立を除く(積立は投資に移るだけで支出ではない)
+        flow: income - expense - oneTime, // 積立後の収支(取り崩し前の現金の増減)
         reserve,
         sales,
         drawGross: sales.reduce((t, x) => t + x.gross, 0),
@@ -657,7 +658,7 @@
   /** 月ごとの結果を、暦の年ごとにまとめる(最初と最後の年は一部の月だけのことがある) */
   function toYears(months) {
     const out = [];
-    const SUM = ['income', 'living', 'loans', 'saving', 'yearly', 'oneTime', 'expense', 'flow', 'drawGross', 'drawTax', 'drawNet', 'drawPlanNet', 'drawNeedNet', 'capBlocked', 'reinvested'];
+    const SUM = ['income', 'living', 'loans', 'saving', 'yearly', 'oneTime', 'expense', 'balance', 'flow', 'drawGross', 'drawTax', 'drawNet', 'drawPlanNet', 'drawNeedNet', 'capBlocked', 'reinvested'];
     let cur = null;
     for (const m of months) {
       const year = Number(m.ym.slice(0, 4));

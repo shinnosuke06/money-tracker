@@ -293,7 +293,7 @@
   }
 
   function tableCard(plan, res) {
-    const head1 = ['年', '年齢', '収入', '支出', '単発の出費', '収支', '現金残高', '投資残高', '総資産', '取り崩し額'];
+    const head1 = ['年', '年齢', '収入', '支出', '単発の出費', '収支', '積立', '積立後', '現金残高', '投資残高', '総資産', '取り崩し額'];
     const rows = res.years.map((y) => {
       const partial = y.count < 12 ? `${Number(y.fromYM.slice(5))}〜${Number(y.toYM.slice(5))}月` : '';
       const cls = y.shortYM ? 'is-short' : y.belowYM ? 'is-below' : '';
@@ -308,9 +308,11 @@
         ),
         h('td', { text: y.age != null ? `${y.age}` : '—' }),
         h('td', { text: man(y.income) }),
-        h('td', { text: man(y.expense) }),
+        h('td', { text: man(y.expense - y.saving) }),
         h('td', { text: y.oneTime ? man(y.oneTime) : '—' }),
-        h('td', { class: tone(y.flow) || null, text: signedMan(y.flow) }),
+        h('td', { class: tone(y.balance) || null, text: signedMan(y.balance) }),
+        h('td', { text: y.saving ? man(y.saving) : '—' }),
+        h('td', { text: signedMan(y.flow) }),
         h('td', { class: y.cash < 0 ? 'is-neg' : null, text: man(y.cash) }),
         h('td', { text: man(y.invest) }),
         h('td', { class: `fx-strong${y.total < 0 ? ' is-neg' : ''}`, text: man(y.total) }),
@@ -331,7 +333,7 @@
         h('span', { class: 'fx-legend-short', text: '赤い行' }),
         ' 資金不足(現金がマイナス)の年 ',
         h('span', { class: 'fx-dot', 'aria-hidden': 'true' }),
-        ' 生活防衛資金を割る年。支出 = 生活費 + ローン + 積立 + 毎年の費用。取り崩し額は手取り。行をタップすると内訳と取り崩し案。表は横にスクロールできます。'
+        ' 生活防衛資金を割る年。支出 = 生活費 + ローン + 毎年の費用。収支 = 収入 − 支出 − 単発の出費(積立は投資に移るだけなので含めない)。積立後 = 収支 − 積立で、マイナスの分は現金か取り崩しで埋まる。取り崩し額は手取り。行をタップすると内訳と取り崩し案。表は横にスクロールできます。'
       ),
       h('div', { class: 'fx-table-wrap', tabindex: '0', role: 'region', 'aria-label': '年ごとの表(横にスクロール)' }, h('table', { class: 'fx-table' }, h('thead', null, h('tr', null, head1.map((t) => h('th', { scope: 'col', text: t })))), h('tbody', null, rows)))
     );
@@ -397,10 +399,11 @@
         row('収入', y.income > 0 ? `+${yen(y.income)}` : '0円', y.income > 0 ? 'is-pos' : ''),
         row('生活費', out(y.living)),
         row('ローン', out(y.loans)),
-        row('積立(投資へ)', out(y.saving)),
         row('毎年の費用', out(y.yearly)),
         row('単発の出費', out(y.oneTime)),
-        row('収支', `${U.yenSigned(y.flow)}円`, tone(y.flow)),
+        row('収支(積立を除く)', `${U.yenSigned(y.balance)}円`, tone(y.balance)),
+        row('積立(投資へ)', out(y.saving)),
+        row('積立後の収支', `${U.yenSigned(y.flow)}円`),
         row('取り崩し(手取り)', y.drawNet ? `+${yen(y.drawNet)}` : '0円'),
         y.drawPlanNet ? row('うち定額・定率', `+${yen(y.drawPlanNet)}`) : null,
         y.drawPlanNet && y.drawNeedNet ? row('うち不足分', `+${yen(y.drawNeedNet)}`) : null,

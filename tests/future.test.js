@@ -483,3 +483,26 @@ test('10% 変えたときの影響:期間の終わりの総資産の差を、大
   assert.equal(s.items[0].id, 'work');
   assert.ok(!by.sidejob); // 0 円の項目は出さない
 });
+
+test('年ごとの収支は積立を除く(収入 − 生活費 − ローン − 毎年の費用 − 単発の出費)。積立を引いた額は flow に残る', () => {
+  const p = plan({
+    cash: 1000000,
+    years: 1,
+    incomes: [{ name: '給与', monthly: 300000 }],
+    living: { monthly: 200000, changes: [] },
+    loans: [{ name: 'ローン', monthly: 50000 }],
+    savings: [{ name: 'NISA', monthly: 60000 }],
+    yearly: [{ name: '保険', amount: 120000, month: 4 }],
+    oneTime: [{ name: '家電', ym: '2030-08', amount: 100000 }],
+  });
+  const r = F.simulate(p, 0);
+  const m = r.months.find((x) => x.ym === '2030-01');
+  assert.equal(m.balance, 300000 - 200000 - 50000);
+  assert.equal(m.flow, m.balance - 60000);
+  const y = r.years[0];
+  const balance = 300000 * 12 - 200000 * 12 - 50000 * 12 - 120000 - 100000;
+  assert.equal(y.balance, balance); // 積立が無ければプラス
+  assert.equal(y.saving, 60000 * 12);
+  assert.equal(y.flow, balance - 60000 * 12); // 積立後はマイナス
+  assert.ok(y.balance > 0 && y.flow < 0);
+});
