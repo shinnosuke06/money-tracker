@@ -82,6 +82,7 @@
           'div',
           { class: 'button-row' },
           btn('在庫を追加', { variant: 'primary', icon: 'plus', onClick: () => F.openAddSheet() }),
+          btn('価格リストを貼り付け', { icon: 'edit', onClick: F.openPriceListSheet }),
           btn('月末記録に反映', { icon: 'sync', onClick: F.openReflectSheet })
         ),
         h('p', { class: 'hint', text: '評価額 = 個数 × 最新の相場(相場が無ければ購入単価)。予定利益 =(相場 − 購入単価)× 在庫。' })

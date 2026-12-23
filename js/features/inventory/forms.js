@@ -458,5 +458,199 @@
     s.foot.append(btn('キャンセル', { onClick: () => s.close() }), go);
   }
 
-  MT.inventoryUI = { openAddSheet, openItemSheet, openEditSheet, openPriceSheet, openSaleSheet, openReflectSheet, reflectTargetSelect };
+  // ---------------------------------------------------------------
+  // 価格リストの貼り付け(買取店の買取額一覧の文字 → 相場をまとめて入れる)
+  // ---------------------------------------------------------------
+
+  const NOT_THIS_TIME = ''; // 選んでいない(今回は入れない・覚えない)
+  const NEVER = '-'; // 入れない(次からも)
+
+  function openPriceListSheet() {
+    const s = openSheet({
+      title: '価格リストを貼り付け',
+      description: '買取店の買取額一覧の文字を貼り付けると、在庫の商品の相場にまとめて入れます。',
+      className: 'sheet-form',
+    });
+    const ta = h('textarea', { class: 'field-textarea', rows: 6, 'aria-label': '価格リストの文字', placeholder: '例:\n買取店A 買取額一覧\n2026/12/23 更新\n商品A:1,234円(+50円)' });
+    const out = h('div', { class: 'pl-out', 'aria-live': 'polite' });
+    const go = btn('相場に入れる', { variant: 'primary' });
+    let list = null; // { store, date, rows, unlisted }
+    let rows = []; // matchPriceList の結果 + choice
+
+    const itemName = (iid) => {
+      const it = I.find(inv(), iid);
+      return it ? it.name : '';
+    };
+    const target = (r) => (r.kind === 'auto' ? r.itemId : r.choice && r.choice !== NEVER ? r.choice : null);
+    const count = () => rows.filter(target).length;
+    const update = () => {
+      const n = count();
+      go.textContent = n ? `相場に入れる(${n}件)` : '相場に入れる';
+      go.disabled = !n;
+    };
+
+    function read() {
+      list = I.parsePriceList(ta.value, U.todayStr());
+      match();
+      out.scrollIntoView({ block: 'start' }); // 読み取った結果を見せる
+    }
+    function match() {
+      const prev = new Map(rows.map((r) => [r.name, r.choice]));
+      rows = I.matchPriceList(inv(), list.rows).map((r) => ({ ...r, choice: prev.get(r.name) || NOT_THIS_TIME }));
+      draw();
+    }
+
+    function diffEl(iid, price) {
+      const it = I.find(inv(), iid);
+      const last = it && I.latestPrice(it);
+      if (!last) return h('small', { text: '前回の相場なし' });
+      const d = price - last.price;
+      return h(
+        'small',
+        null,
+        `前回 ${yen(last.price)} `,
+        h('span', { class: d < 0 ? 'is-neg' : d > 0 ? 'is-pos' : '', text: d ? `${d > 0 ? '+' : '−'}${U.yen(Math.abs(d))}円` : '±0' })
+      );
+    }
+
+    function choiceSelect(r) {
+      const options = [{ value: NOT_THIS_TIME, label: '選んでください(今回は入れない)' }];
+      const seen = new Set();
+      for (const iid of [...r.cands, ...inv().items.map((x) => x.id)]) {
+        if (seen.has(iid)) continue;
+        seen.add(iid);
+        options.push({ value: iid, label: `「${itemName(iid)}」に入れる` });
+      }
+      options.push({ value: NEVER, label: '入れない(次からも)' });
+      const sel = selectEl(options, r.choice, { 'aria-label': `${r.name}を入れる在庫` });
+      sel.addEventListener('change', () => {
+        r.choice = sel.value;
+        update();
+      });
+      return sel;
+    }
+
+    function rowEl(r, sub, withSelect) {
+      return h(
+        'li',
+        { class: 'pl-row' },
+        h('span', { class: 'pl-name' }, r.name, sub ? h('small', { text: sub }) : null),
+        h('span', { class: 'pl-price' }, yen(r.price), r.kind === 'auto' ? diffEl(r.itemId, r.price) : null),
+        withSelect ? choiceSelect(r) : null
+      );
+    }
+
+    function aliasList() {
+      const al = inv().settings.priceAliases || {};
+      const keys = Object.keys(al);
+      if (!keys.length) return null;
+      return h(
+        'details',
+        { class: 'pl-more pl-aliases' },
+        h('summary', { text: `覚えた合わせ方(${keys.length}件)` }),
+        h('p', { class: 'form-hint', text: '間違えて覚えたものは「消す」と、次から確認に戻ります。' }),
+        h(
+          'ul',
+          { class: 'pl-list' },
+          keys.map((k) =>
+            h(
+              'li',
+              { class: 'pl-row' },
+              h('span', { class: 'pl-name' }, k, h('small', { text: al[k] ? `→「${itemName(al[k])}」に入れる` : '→ 入れない' })),
+              btn('消す', {
+                size: 'small',
+                variant: 'ghost',
+                ariaLabel: `${k}の合わせ方を消す`,
+                onClick: () => {
+                  if (store.update((d) => I.removePriceAlias(d.inventory, k))) {
+                    toast('合わせ方を消しました');
+                    if (list) match();
+                  }
+                },
+              })
+            )
+          )
+        )
+      );
+    }
+
+    function draw() {
+      out.replaceChildren();
+      if (!list) {
+        add(out, aliasList());
+        update();
+        return;
+      }
+      const storeIn = textInput(list.store, { id: 'pl-store', maxlength: 40, 'aria-label': '買取店', placeholder: '例:買取店A(任意)' });
+      storeIn.addEventListener('input', () => (list.store = storeIn.value));
+      const dateIn = dateInput(list.date);
+      dateIn.id = 'pl-date';
+      dateIn.addEventListener('change', () => (list.date = dateIn.value));
+      const auto = rows.filter((r) => r.kind === 'auto');
+      const check = rows.filter((r) => r.kind === 'check');
+      const none = rows.filter((r) => r.kind === 'none');
+      const skip = rows.filter((r) => r.kind === 'skip');
+      const note = [`掲載なし ${list.unlisted}行`, skip.length ? `入れないと覚えた ${skip.length}行` : ''].filter(Boolean).join('・');
+      add(
+        out,
+        h('div', { class: 'pl-head' }, field('買取店', storeIn), field('日付', dateIn)),
+        !rows.length ? h('p', { class: 'field-error', text: '「商品名:1,234円」の形の行が見つかりませんでした。' }) : null,
+        auto.length
+          ? h(
+              'div',
+              { class: 'pl-auto' },
+              h('h3', { class: 'pl-title', text: `入れる(${auto.length}件)` }),
+              h('ul', { class: 'pl-list' }, auto.map((r) => rowEl(r, `→ 在庫「${itemName(r.itemId)}」・${r.why === 'alias' ? '覚えた合わせ方' : '名前が同じ'}`)))
+            )
+          : null,
+        check.length
+          ? h(
+              'div',
+              { class: 'pl-check' },
+              h('h3', { class: 'pl-title pl-warn', text: `確認してください(${check.length}件)` }),
+              h('p', { class: 'form-hint', text: '名前が似ているだけなので、自動では入れません。選んだことは覚えて、次からは同じように扱います。' }),
+              h('ul', { class: 'pl-list' }, check.map((r) => rowEl(r, `似ている在庫:${r.cands.map(itemName).join('・')}`, true)))
+            )
+          : null,
+        none.length
+          ? h(
+              'details',
+              { class: 'pl-more pl-none' },
+              h('summary', { text: `在庫に無い(${none.length}件・入れません)` }),
+              h('p', { class: 'form-hint', text: '在庫の名前と違う書き方のときは、入れる在庫を選べます(選んだことは覚えます)。' }),
+              h('ul', { class: 'pl-list' }, none.map((r) => rowEl(r, '', true)))
+            )
+          : null,
+        h('p', { class: 'hint', text: `${note}(入れません)` }),
+        aliasList()
+      );
+      update();
+    }
+
+    s.body.append(field('買取額一覧の文字', ta), h('div', { class: 'button-row' }, btn('読み取る', { onClick: read })), out);
+    draw();
+    go.addEventListener('click', () => {
+      if (!list || !count()) return;
+      if (!U.isDateStr(list.date)) return toast('日付を入れてください', { type: 'error' });
+      const payload = {
+        store: list.store,
+        date: list.date,
+        rows: rows.map((r) => ({
+          name: r.name,
+          price: r.price,
+          itemId: target(r),
+          remember: r.kind !== 'auto' && r.choice ? (r.choice === NEVER ? '' : r.choice) : undefined,
+        })),
+      };
+      let n = 0;
+      if (store.update((d) => void (n = I.applyPriceList(d.inventory, payload)))) {
+        s.close();
+        toast(`${n}件の相場を入れました`);
+      }
+    });
+    s.foot.append(btn('キャンセル', { onClick: () => s.close() }), go);
+    ta.focus();
+  }
+
+  MT.inventoryUI = { openAddSheet, openItemSheet, openEditSheet, openPriceSheet, openSaleSheet, openReflectSheet, reflectTargetSelect, openPriceListSheet };
 })(window);
