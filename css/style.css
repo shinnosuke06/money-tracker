@@ -2216,6 +2216,68 @@ details.ended > summary {
   flex-grow: 0 !important;
 }
 
+/* ---- ポケカ在庫:価格リストの貼り付け ---- */
+.pl-head {
+  display: grid;
+  gap: 0 10px;
+  margin-top: 12px;
+}
+.pl-title {
+  margin: 14px 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.pl-warn {
+  color: var(--negative);
+}
+.pl-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.pl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.pl-row .field-select {
+  grid-column: 1 / -1;
+}
+.pl-name {
+  display: grid;
+  gap: 2px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.pl-name small,
+.pl-price small {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.pl-price {
+  display: grid;
+  justify-items: end;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pl-more {
+  margin-top: 10px;
+}
+.pl-more summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
 .reflect-list {
   display: grid;
   gap: 2px;
