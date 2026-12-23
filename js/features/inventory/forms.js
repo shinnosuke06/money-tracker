@@ -471,7 +471,7 @@
       description: '買取店の買取額一覧の文字を貼り付けると、在庫の商品の相場にまとめて入れます。',
       className: 'sheet-form',
     });
-    const ta = h('textarea', { class: 'field-textarea', rows: 6, 'aria-label': '価格リストの文字', placeholder: '例:\n買取店A 買取額一覧\n2026/12/23 更新\n商品A:12,000円(+500円)' });
+    const ta = h('textarea', { class: 'field-textarea', rows: 6, 'aria-label': '価格リストの文字', placeholder: '例:\n買取店A 買取額一覧\n2026/12/23 更新\n商品A:1,234円(+50円)' });
     const out = h('div', { class: 'pl-out', 'aria-live': 'polite' });
     const go = btn('相場に入れる', { variant: 'primary' });
     let list = null; // { store, date, rows, unlisted }
@@ -594,7 +594,7 @@
       add(
         out,
         h('div', { class: 'pl-head' }, field('買取店', storeIn), field('日付', dateIn)),
-        !rows.length ? h('p', { class: 'field-error', text: '「商品名:12,000円」の形の行が見つかりませんでした。' }) : null,
+        !rows.length ? h('p', { class: 'field-error', text: '「商品名:1,234円」の形の行が見つかりませんでした。' }) : null,
         auto.length
           ? h(
               'div',

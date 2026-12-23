@@ -205,8 +205,8 @@ const LIST = [
   '架空カードショップ 本店 買取額一覧',
   '2026/12/23 公式「買取価格検索」11:18更新分（前回12/22比）',
   '',
-  '架空ボックスA：16,000円（-3,000円）',
-  '架空ボックスB:18000円',
+  '架空ボックスA：12,340円（-1,230円）',
+  '架空ボックスB:23450円',
   '架空ボックスＣ：１２，８００円（±0）',
   '架空ボックスE：掲載なし',
 ].join('\n');
@@ -214,7 +214,7 @@ const LIST = [
 function priceInv() {
   const inv = I.create();
   I.addPurchase(inv, '架空ボックスA', 2, 15000);
-  I.addPurchase(inv, '架空ボックスBシュリンク付き', 1, 14000);
+  I.addPurchase(inv, '架空ボックスBシュリンク付き', 1, 11110);
   I.addPurchase(inv, '架空ボックスC', 3, 9000);
   const id = (name) => I.findByName(inv, name).id;
   return { inv, id };
@@ -225,22 +225,22 @@ test('価格リスト:買取店・日付・行・掲載なしを読む', () => {
   assert.equal(r.store, '架空カードショップ 本店');
   assert.equal(r.date, '2026-12-23');
   assert.deepEqual(r.rows, [
-    { name: '架空ボックスA', price: 16000 },
-    { name: '架空ボックスB', price: 18000 },
+    { name: '架空ボックスA', price: 12340 },
+    { name: '架空ボックスB', price: 23450 },
     { name: '架空ボックスC', price: 12800 },
   ]);
   assert.equal(r.unlisted, 1);
   // 日付の行が無い一覧は今日
-  const r2 = I.parsePriceList('架空ボックスA：16,000円', '2026-12-01');
+  const r2 = I.parsePriceList('架空ボックスA：12,340円', '2026-12-01');
   assert.deepEqual([r2.store, r2.date, r2.rows.length], ['', '2026-12-01', 1]);
 });
 
 test('価格リスト:同じ名前は自動、似ているだけは確認、無いものは在庫に無い', () => {
   const { inv, id } = priceInv();
   const m = I.matchPriceList(inv, [
-    { name: '架空ボックス A', price: 16000 },
-    { name: '架空ボックスA デラックス', price: 18000 },
-    { name: '架空ボックスB', price: 18000 },
+    { name: '架空ボックス A', price: 12340 },
+    { name: '架空ボックスA デラックス', price: 23450 },
+    { name: '架空ボックスB', price: 23450 },
     { name: '架空ボックスZ', price: 100 },
   ]);
   assert.deepEqual([m[0].kind, m[0].itemId, m[0].why], ['auto', id('架空ボックスA'), 'same']);
@@ -265,16 +265,16 @@ test('価格リスト:保存すると相場に入り、同じ日・同じ買取�
   const A = id('架空ボックスA');
   const B = id('架空ボックスBシュリンク付き');
   const base = { store: '架空カードショップ 本店', date: '2026-12-23' };
-  assert.equal(I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスA', price: 16000, itemId: A }, { name: '架空ボックスZ', price: 100, itemId: null }] }), 1);
+  assert.equal(I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスA', price: 12340, itemId: A }, { name: '架空ボックスZ', price: 100, itemId: null }] }), 1);
   const a = I.find(inv, A);
-  assert.deepEqual([I.latestPrice(a).price, I.latestPrice(a).store, I.latestPrice(a).date], [16000, '架空カードショップ 本店', '2026-12-23']);
+  assert.deepEqual([I.latestPrice(a).price, I.latestPrice(a).store, I.latestPrice(a).date], [12340, '架空カードショップ 本店', '2026-12-23']);
   // 同じ日・同じ買取店は置き換え(別の店なら足す)
   I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスA', price: 15000, itemId: A }] });
   assert.deepEqual(a.prices.map((p) => p.price), [15000]);
   I.applyPriceList(inv, { store: '架空ショップ2', date: '2026-12-23', rows: [{ name: '架空ボックスA', price: 15500, itemId: A }] });
   assert.equal(a.prices.length, 2);
   // 選んだことを覚える(入れる・入れない)
-  I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスB', price: 18000, itemId: B, remember: B }, { name: '架空ボックスA デラックス', price: 18000, itemId: null, remember: '' }] });
+  I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスB', price: 23450, itemId: B, remember: B }, { name: '架空ボックスA デラックス', price: 23450, itemId: null, remember: '' }] });
   const m = I.matchPriceList(inv, [{ name: '架空ボックスB', price: 1 }, { name: '架空ボックスＡ　デラックス', price: 1 }]);
   assert.deepEqual([m[0].kind, m[0].itemId, m[0].why], ['auto', B, 'alias']);
   assert.equal(m[1].kind, 'skip');
