@@ -198,3 +198,103 @@ test('サンプル:在庫も入っていて、集計が一致する', () => {
   assert.ok(d.inventory.items.length >= 3);
   assert.equal([...s.byPriority.values()].reduce((t, g) => t + g.value, 0), s.value);
 });
+
+// ---- 価格リストの貼り付け(架空の買取店・商品・金額) ----
+
+const LIST = [
+  '架空カードショップ 本店 買取額一覧',
+  '2026/12/23 公式「買取価格検索」11:18更新分（前回12/22比）',
+  '',
+  '架空ボックスA：16,000円（-3,000円）',
+  '架空ボックスB:18000円',
+  '架空ボックスＣ：１２，８００円（±0）',
+  '架空ボックスE：掲載なし',
+].join('\n');
+
+function priceInv() {
+  const inv = I.create();
+  I.addPurchase(inv, '架空ボックスA', 2, 15000);
+  I.addPurchase(inv, '架空ボックスBシュリンク付き', 1, 14000);
+  I.addPurchase(inv, '架空ボックスC', 3, 9000);
+  const id = (name) => I.findByName(inv, name).id;
+  return { inv, id };
+}
+
+test('価格リスト:買取店・日付・行・掲載なしを読む', () => {
+  const r = I.parsePriceList(LIST, '2026-12-01');
+  assert.equal(r.store, '架空カードショップ 本店');
+  assert.equal(r.date, '2026-12-23');
+  assert.deepEqual(r.rows, [
+    { name: '架空ボックスA', price: 16000 },
+    { name: '架空ボックスB', price: 18000 },
+    { name: '架空ボックスC', price: 12800 },
+  ]);
+  assert.equal(r.unlisted, 1);
+  // 日付の行が無い一覧は今日
+  const r2 = I.parsePriceList('架空ボックスA：16,000円', '2026-12-01');
+  assert.deepEqual([r2.store, r2.date, r2.rows.length], ['', '2026-12-01', 1]);
+});
+
+test('価格リスト:同じ名前は自動、似ているだけは確認、無いものは在庫に無い', () => {
+  const { inv, id } = priceInv();
+  const m = I.matchPriceList(inv, [
+    { name: '架空ボックス A', price: 16000 },
+    { name: '架空ボックスA デラックス', price: 18000 },
+    { name: '架空ボックスB', price: 18000 },
+    { name: '架空ボックスZ', price: 100 },
+  ]);
+  assert.deepEqual([m[0].kind, m[0].itemId, m[0].why], ['auto', id('架空ボックスA'), 'same']);
+  assert.equal(m[1].kind, 'check'); // 名前を含むだけ(別の商品かもしれない)
+  assert.equal(m[1].cands[0], id('架空ボックスA'));
+  assert.deepEqual([m[2].kind, m[2].cands[0]], ['check', id('架空ボックスBシュリンク付き')]);
+  assert.deepEqual([m[3].kind, m[3].cands], ['none', []]); // 違うところが別の文字(A と Z)は別の商品
+});
+
+test('価格リスト:名前の似ている度合い', () => {
+  assert.equal(I.similarity('架空ボックスA', '架空ボックスＡ'), 1);
+  assert.equal(I.similarity('架空ボックスA', '架空ボックスA デラックス'), 0.9);
+  assert.equal(I.similarity('架空ボックスA 1BOX', '架空ボックスA BOX'), 0.8); // 文字が足されているだけ
+  assert.equal(I.similarity('架空ボックスA', '架空ボックスZ'), 0);
+  assert.equal(I.similarity('架空ボックスA 架空セット', '架空ボックスZ 架空セット'), 0); // 長い共通部分があっても、違うところが別
+  assert.ok(I.similarity('架空ボックスA(未開封)', '架空ボックスA 未開封品') >= 0.5);
+  assert.equal(I.similarity('', '架空ボックスA'), 0);
+});
+
+test('価格リスト:保存すると相場に入り、同じ日・同じ買取店は置き換え、選んだことを覚える', () => {
+  const { inv, id } = priceInv();
+  const A = id('架空ボックスA');
+  const B = id('架空ボックスBシュリンク付き');
+  const base = { store: '架空カードショップ 本店', date: '2026-12-23' };
+  assert.equal(I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスA', price: 16000, itemId: A }, { name: '架空ボックスZ', price: 100, itemId: null }] }), 1);
+  const a = I.find(inv, A);
+  assert.deepEqual([I.latestPrice(a).price, I.latestPrice(a).store, I.latestPrice(a).date], [16000, '架空カードショップ 本店', '2026-12-23']);
+  // 同じ日・同じ買取店は置き換え(別の店なら足す)
+  I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスA', price: 15000, itemId: A }] });
+  assert.deepEqual(a.prices.map((p) => p.price), [15000]);
+  I.applyPriceList(inv, { store: '架空ショップ2', date: '2026-12-23', rows: [{ name: '架空ボックスA', price: 15500, itemId: A }] });
+  assert.equal(a.prices.length, 2);
+  // 選んだことを覚える(入れる・入れない)
+  I.applyPriceList(inv, { ...base, rows: [{ name: '架空ボックスB', price: 18000, itemId: B, remember: B }, { name: '架空ボックスA デラックス', price: 18000, itemId: null, remember: '' }] });
+  const m = I.matchPriceList(inv, [{ name: '架空ボックスB', price: 1 }, { name: '架空ボックスＡ　デラックス', price: 1 }]);
+  assert.deepEqual([m[0].kind, m[0].itemId, m[0].why], ['auto', B, 'alias']);
+  assert.equal(m[1].kind, 'skip');
+  assert.equal(I.removePriceAlias(inv, I.priceKey('架空ボックスA デラックス')), true);
+  assert.equal(I.matchPriceList(inv, [{ name: '架空ボックスA デラックス', price: 1 }])[0].kind, 'check');
+  // 覚えた先の商品を消すと、合わせ方も消える
+  const d = store.createEmpty(NOW);
+  d.inventory = inv;
+  I.removeItem(inv, B);
+  I.finalize(d);
+  assert.equal(I.priceKey('架空ボックスB') in inv.settings.priceAliases, false);
+});
+
+test('v19 のデータを開くと、覚えた合わせ方は空', () => {
+  const v19 = store.createEmpty(NOW);
+  v19.schemaVersion = 19;
+  delete v19.inventory.settings.priceAliases;
+  const res = store.prepare(JSON.parse(JSON.stringify(v19)));
+  assert.equal(res.ok, true);
+  assert.ok(store.SCHEMA_VERSION >= 20);
+  assert.equal(res.data.schemaVersion, store.SCHEMA_VERSION);
+  assert.deepEqual(res.data.inventory.settings.priceAliases, {});
+});

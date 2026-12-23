@@ -11,7 +11,10 @@
  *     sales:  [{ id, date, quantity, price, costAtSale }],  // 売却の記録(costAtSale = 売った時点の購入単価)
  *     memo
  *   }],
- *   settings: { reflectItemId }       // 月末記録の反映先の項目
+ *   settings: {
+ *     reflectItemId,                  // 月末記録の反映先の項目
+ *     priceAliases,                   // 価格リストの名前の合わせ方 { 一覧の名前(priceKey)→ 商品の id。'' は入れない }
+ *   }
  * }
  *
  * 評価額 = 個数 × 最新の相場(相場が無ければ購入単価)。金額は円の整数に丸める。
@@ -29,12 +32,13 @@
     { id: 'keep', label: '売りたくない' },
   ];
   const NAME_MAX = 60;
+  const ALIAS_MAX = 500;
   const MEMO_MAX = 1000;
 
   const label = (id) => (PRIORITIES.find((p) => p.id === id) || { label: id }).label;
 
   function create() {
-    return { items: [], settings: { reflectItemId: null } };
+    return { items: [], settings: { reflectItemId: null, priceAliases: {} } };
   }
 
   // ---- 値の点検 ----
@@ -87,12 +91,20 @@
     }
     const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
     inv.settings.reflectItemId = typeof s.reflectItemId === 'string' && s.reflectItemId ? s.reflectItemId : null;
+    const al = s.priceAliases && typeof s.priceAliases === 'object' && !Array.isArray(s.priceAliases) ? s.priceAliases : {};
+    for (const [k, v] of Object.entries(al).slice(0, ALIAS_MAX)) {
+      const key = priceKey(k);
+      if (key && typeof v === 'string') inv.settings.priceAliases[key] = v.slice(0, 64);
+    }
     return inv;
   }
 
   function finalize(d) {
     const inv = d.inventory;
-    if (!inv || !d.monthly) return;
+    if (!inv) return;
+    const al = inv.settings.priceAliases || (inv.settings.priceAliases = {});
+    for (const [k, v] of Object.entries(al)) if (v && !find(inv, v)) delete al[k]; // 消した商品を指す合わせ方
+    if (!d.monthly) return;
     if (inv.settings.reflectItemId && !MM.findItem(d.monthly, inv.settings.reflectItemId)) inv.settings.reflectItemId = null;
   }
 
@@ -303,6 +315,149 @@
     return true;
   }
 
+  // ---- 価格リストの貼り付け(買取店の買取額一覧の文字) ----
+
+  /** 名前をそろえる:全角半角・大文字小文字・空白の違いを無くす */
+  function priceKey(name) {
+    return String(name == null ? '' : name)
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/\s+/g, '')
+      .slice(0, NAME_MAX);
+  }
+
+  const PRICE_ROW = /^(.+?)\s*[::]\s*(\d{1,3}(?:,\d{3})+|\d+)\s*円/;
+  const UNLISTED_ROW = /^(.+?)\s*[::]\s*掲載なし/;
+  const LIST_DATE = /(\d{4})\s*[/年.-]\s*(\d{1,2})\s*[/月.-]\s*(\d{1,2})/;
+
+  /**
+   * 一覧の文字を読む。前回比(かっこの中)は使わない。日付が無ければ today。
+   * @returns {{store: string, date: string, rows: Array<{name: string, price: number}>, unlisted: number}}
+   */
+  function parsePriceList(textIn, today) {
+    const lines = String(textIn == null ? '' : textIn)
+      .normalize('NFKC')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let store = '';
+    let date = '';
+    let unlisted = 0;
+    const rows = [];
+    for (const l of lines) {
+      const m = l.match(PRICE_ROW);
+      if (m) {
+        const price = Number(m[2].replace(/,/g, ''));
+        const name = text(m[1]);
+        if (name && U.isYenValue(price)) rows.push({ name, price });
+        continue;
+      }
+      if (UNLISTED_ROW.test(l)) {
+        unlisted++;
+        continue;
+      }
+      const d = l.match(LIST_DATE);
+      if (d) {
+        const ds = `${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}`;
+        if (!date && U.isDateStr(ds)) date = ds;
+      } else if (!store && /買取/.test(l)) store = text(l.replace(/\s*買取.*$/, ''), 40);
+    }
+    return { store, date: date || today, rows, unlisted };
+  }
+
+  /** 2 文字ずつの重なりの度合い(0〜1) */
+  function pairDice(x, y) {
+    const pairs = (t) => {
+      const set = new Set();
+      for (let i = 0; i < t.length - 1; i++) set.add(t.slice(i, i + 2));
+      return set;
+    };
+    const px = pairs(x);
+    const py = pairs(y);
+    if (!px.size || !py.size) return 0;
+    let hit = 0;
+    for (const p of px) if (py.has(p)) hit++;
+    return (2 * hit) / (px.size + py.size);
+  }
+
+  /**
+   * 名前の似ている度合い(0〜1)。
+   * - どちらかがもう片方を含む(3 文字以上)→ 0.9(「◯◯」と「◯◯ デラックス」など。別の商品かもしれないので確認)
+   * - 片方に文字が足されているだけ(同じ始まりと終わりが 3 文字以上)→ 0.8
+   * - ほかは、同じ始まりと終わりを除いた「違うところ」どうしの 2 文字ずつの重なり
+   *   (「◯◯A」と「◯◯Z」のように違うところが別の文字なら、別の商品として 0)
+   */
+  function similarity(a, b) {
+    const x = priceKey(a);
+    const y = priceKey(b);
+    if (!x || !y) return 0;
+    if (x === y) return 1;
+    if (x.length >= 3 && y.length >= 3 && (x.includes(y) || y.includes(x))) return 0.9;
+    let i = 0;
+    while (i < x.length && i < y.length && x[i] === y[i]) i++;
+    let j = 0;
+    while (j < x.length - i && j < y.length - i && x[x.length - 1 - j] === y[y.length - 1 - j]) j++;
+    const rx = x.slice(i, x.length - j);
+    const ry = y.slice(i, y.length - j);
+    if (!rx || !ry) return i + j >= 3 ? 0.8 : 0;
+    return pairDice(rx, ry);
+  }
+  const SIMILAR = 0.5;
+
+  /**
+   * 一覧の行と在庫の商品を照らし合わせる。
+   * auto = 入れる(名前が同じ / 覚えた合わせ方)、skip = 入れないと覚えた、check = 似ているだけ(確認)、none = 在庫に無い
+   */
+  function matchPriceList(inv, rows) {
+    const al = inv.settings.priceAliases || {};
+    return rows.map((r) => {
+      const k = priceKey(r.name);
+      const base = { name: r.name, price: r.price, itemId: null, why: null, cands: [] };
+      if (Object.prototype.hasOwnProperty.call(al, k)) {
+        if (al[k] === '') return { ...base, kind: 'skip', why: 'alias' };
+        if (find(inv, al[k])) return { ...base, kind: 'auto', itemId: al[k], why: 'alias' };
+      }
+      const same = inv.items.find((x) => priceKey(x.name) === k);
+      if (same) return { ...base, kind: 'auto', itemId: same.id, why: 'same' };
+      const cands = inv.items
+        .map((x) => ({ id: x.id, s: similarity(x.name, r.name) }))
+        .filter((c) => c.s >= SIMILAR)
+        .sort((a, b) => b.s - a.s)
+        .map((c) => c.id);
+      return { ...base, kind: cands.length ? 'check' : 'none', cands };
+    });
+  }
+
+  /**
+   * 相場をまとめて入れる。同じ商品・同じ日・同じ買取店の相場は置き換える。
+   * 行の remember が文字列なら、その名前の合わせ方を覚える(商品の id、'' は入れない)。
+   * @returns {number} 入れた数
+   */
+  function applyPriceList(inv, { store, date, rows }) {
+    if (!U.isDateStr(date)) return 0;
+    const st = text(store, 40);
+    const al = inv.settings.priceAliases || (inv.settings.priceAliases = {});
+    let n = 0;
+    for (const r of rows) {
+      const k = priceKey(r.name);
+      if (k && typeof r.remember === 'string' && (r.remember === '' || find(inv, r.remember))) {
+        if (Object.keys(al).length < ALIAS_MAX || k in al) al[k] = r.remember;
+      }
+      const item = r.itemId ? find(inv, r.itemId) : null;
+      if (!item || !Number.isInteger(r.price) || r.price < 0 || !U.isYenValue(r.price)) continue;
+      const old = item.prices.find((p) => p.date === date && p.store === st);
+      if (savePrice(inv, item.id, { id: old ? old.id : undefined, date, price: r.price, store: st })) n++;
+    }
+    return n;
+  }
+
+  function removePriceAlias(inv, key) {
+    const al = inv.settings.priceAliases || {};
+    if (!Object.prototype.hasOwnProperty.call(al, key)) return false;
+    delete al[key];
+    return true;
+  }
+
   // ---- v3 → v4 ----
   // 在庫(inventory)と副業(sidejob)の区画は、読み込み時の点検(normalize)で空の状態から作られる。
 
@@ -310,6 +465,15 @@
     MT.store.defineSection('inventory', { create, normalize, finalize, hasContent, summarize });
     MT.store.addMigration(3, (d) => {
       d.schemaVersion = 4;
+      return d;
+    });
+    // v19 → v20:価格リストの名前の合わせ方(settings.priceAliases)を追加
+    MT.store.addMigration(19, (d) => {
+      if (d.inventory && typeof d.inventory === 'object') {
+        d.inventory.settings = d.inventory.settings && typeof d.inventory.settings === 'object' ? d.inventory.settings : {};
+        d.inventory.settings.priceAliases = {};
+      }
+      d.schemaVersion = 20;
       return d;
     });
   }
@@ -341,5 +505,11 @@
     removeSale,
     reflectPlan,
     reflectToMonthly,
+    priceKey,
+    parsePriceList,
+    similarity,
+    matchPriceList,
+    applyPriceList,
+    removePriceAlias,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
