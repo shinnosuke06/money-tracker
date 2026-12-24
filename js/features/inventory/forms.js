@@ -594,7 +594,7 @@
       add(
         out,
         h('div', { class: 'pl-head' }, field('買取店', storeIn), field('日付', dateIn)),
-        !rows.length ? h('p', { class: 'field-error', text: '「商品名:1,234円」の形の行が見つかりませんでした。' }) : null,
+        !rows.length ? h('p', { class: 'field-error', text: '「商品名 1,234円」や「商品名:1,234円」の形の行が見つかりませんでした。' }) : null,
         auto.length
           ? h(
               'div',
