@@ -326,8 +326,17 @@
       .slice(0, NAME_MAX);
   }
 
-  const PRICE_ROW = /^(.+?)\s*[::]\s*(\d{1,3}(?:,\d{3})+|\d+)\s*円/;
-  const UNLISTED_ROW = /^(.+?)\s*[::]\s*掲載なし/;
+  // 行の形(全角は NFKC で半角にしてから読む)
+  //   「商品名:1,234円」「商品名 1,234円(+50円)」「商品名 ¥1,234」「商品名1,234円」
+  const NUM = '(\\d{1,3}(?:,\\d{3})+|\\d+)';
+  const PRICE = `(?:¥\\s*${NUM}(?:\\s*円)?|${NUM}\\s*円)`;
+  const PRICE_ROWS = [
+    new RegExp(`^(.+?)(?:\\s*[:=]\\s*|\\s+)${PRICE}`), // 名前と価格のあいだに「:」か空白
+    new RegExp(`^(.*[^\\d\\s,])${PRICE}`), // あいだに何も無い(名前の終わりが数字でないとき)
+  ];
+  const UNLISTED_ROW = /^(.+?)\s*[:=]?\s*掲載なし/;
+  const NAME_HEAD = /^[・*■□●○◆◇▶>\-]+\s*/; // 行の頭の印
+  const NAME_TAIL = /[\s:=.…・\-→>|/]+$/; // 名前の後ろの記号
   const LIST_DATE = /(\d{4})\s*[/年.-]\s*(\d{1,2})\s*[/月.-]\s*(\d{1,2})/;
 
   /**
@@ -345,22 +354,22 @@
     let unlisted = 0;
     const rows = [];
     for (const l of lines) {
-      const m = l.match(PRICE_ROW);
-      if (m) {
-        const price = Number(m[2].replace(/,/g, ''));
-        const name = text(m[1]);
-        if (name && U.isYenValue(price)) rows.push({ name, price });
-        continue;
-      }
       if (UNLISTED_ROW.test(l)) {
         unlisted++;
+        continue;
+      }
+      const m = PRICE_ROWS.map((re) => l.match(re)).find(Boolean);
+      if (m) {
+        const price = Number((m[2] || m[3]).replace(/,/g, ''));
+        const name = text(m[1]).replace(NAME_HEAD, '').replace(NAME_TAIL, '');
+        if (name && U.isYenValue(price)) rows.push({ name, price });
         continue;
       }
       const d = l.match(LIST_DATE);
       if (d) {
         const ds = `${d[1]}-${d[2].padStart(2, '0')}-${d[3].padStart(2, '0')}`;
         if (!date && U.isDateStr(ds)) date = ds;
-      } else if (!store && /買取/.test(l)) store = text(l.replace(/\s*買取.*$/, ''), 40);
+      } else if (!store && /買取/.test(l)) store = storeName(l);
     }
     return { store, date: date || today, rows, unlisted };
   }
@@ -378,6 +387,15 @@
     let hit = 0;
     for (const p of px) if (py.has(p)) hit++;
     return (2 * hit) / (px.size + py.size);
+  }
+
+  /** 見出しの行から買取店の名前:「買取」より前の「◯◯店」まで。「店」が無ければ後ろの「カードBOX」などを除く */
+  function storeName(line) {
+    let st = line.replace(/\s*買取.*$/, '');
+    const shop = st.match(/^(.*?店)(?=\s|$)/);
+    if (shop) st = shop[1];
+    else st = st.replace(/(?:\s+\S*(?:カード|ポケカ|box|ボックス)\S*)+$/i, '');
+    return text(st, 40);
   }
 
   /**
