@@ -16,8 +16,9 @@
  *       // credited:入金済にしたときに、優先振込先の現在残高へ足した記録 { accountId, amount, settled }(足していなければ無し)
  *       //   入金済を外すと、足した額を引き戻す。ただし、そのあと口座の現在残高を手で直していたら(settled)そのまま
  *   specials: [{ id, name, amount, month, accountId, done, memo }], // 特別支出(支払月 month)
- *   allocation: { mode: "auto"|"manual", items: [{ incomeId, accountId, amount }] },
+ *   allocation: { mode: "auto"|"manual", items: [{ incomeId, accountId, amount } | { fromId, accountId, amount }] },
  *       // 振り分け。auto のときは毎回計算し直す。手で直すと manual になる
+ *       // incomeId の行は入金予定から、fromId の行は口座(足りている口座の余り)から accountId の口座へ
  *   history: [{ month, income, payment, balance, catTotals, details, incomeDetails }],
  *       // income と balance は null(未入力)のことがある(Excel のカード推移から作った月など)
  *   cardCheck: { cardIds, defaultCardId, places, records, statements, known },
@@ -202,8 +203,15 @@
     p.allocation = {
       mode: alloc.mode === 'manual' ? 'manual' : 'auto',
       items: list(alloc.items)
-        .filter((x) => typeof x.incomeId === 'string' && typeof x.accountId === 'string' && U.isYenValue(x.amount) && x.amount > 0)
-        .map((x) => ({ incomeId: x.incomeId, accountId: x.accountId, amount: x.amount })),
+        .filter((x) => typeof x.accountId === 'string' && U.isYenValue(x.amount) && x.amount > 0)
+        .map((x) =>
+          typeof x.fromId === 'string' && x.fromId
+            ? { fromId: x.fromId, accountId: x.accountId, amount: x.amount }
+            : typeof x.incomeId === 'string'
+              ? { incomeId: x.incomeId, accountId: x.accountId, amount: x.amount }
+              : null
+        )
+        .filter((x) => x && x.fromId !== x.accountId),
     };
     const hist = new Map();
     for (const h of list(raw.history)) if (U.isYM(h.month)) hist.set(h.month, cleanHistory(h));
@@ -225,7 +233,7 @@
     for (const i of p.incomes) if (i.targetId && !accIds.has(i.targetId)) i.targetId = null;
     for (const s of p.specials) if (s.accountId && !accIds.has(s.accountId)) s.accountId = null;
     const incIds = new Set(p.incomes.map((i) => i.id));
-    p.allocation.items = p.allocation.items.filter((x) => accIds.has(x.accountId) && incIds.has(x.incomeId));
+    p.allocation.items = p.allocation.items.filter((x) => accIds.has(x.accountId) && (x.fromId ? accIds.has(x.fromId) && x.fromId !== x.accountId : incIds.has(x.incomeId)));
   }
 
   function hasContent(p) {
@@ -405,33 +413,64 @@
   }
 
   /**
-   * 自動の提案。優先振込先のある入金を先に使い、不足する口座を順に埋める。
-   * 優先振込先のある入金の残りは、その口座に入る(実際にそこへ振り込まれるため)。
+   * 足りている口座から回せる額。余り = 現在残高 − 引き落とし(未済)。
+   * 回すのは 1,000 円単位で、1,000 円以下の端数は元の口座に残す(30,500 → 30,000、30,000 → 29,000、1,000 以下 → 0)
+   */
+  function spareOf(p, ym) {
+    const wd = withdrawals(p, ym).map;
+    const spare = new Map();
+    for (const a of p.accounts) {
+      const rest = (a.balance || 0) - wd.get(a.itemId).unpaid;
+      spare.set(a.itemId, rest > ALLOCATION_UNIT ? U.roundUp(rest, ALLOCATION_UNIT) - ALLOCATION_UNIT : 0);
+    }
+    return spare;
+  }
+
+  /**
+   * 自動の提案。
+   * ① 優先振込先のある入金 → その口座の不足(お金がそこに入るため)
+   * ② 足りている口座の余り → 足りない口座(いまある残高なので先に使う。回せる額の多い口座から)
+   * ③ 入金(優先振込先のあるものが先)→ 足りない口座。優先振込先のある入金の残りは、その口座に入る
    */
   function autoPlan(p, ym) {
     const need = needs(p, ym);
+    const spare = spareOf(p, ym);
     const items = [];
-    const add = (incomeId, accountId, amount) => {
-      const ex = items.find((x) => x.incomeId === incomeId && x.accountId === accountId);
+    const add = (src, accountId, amount) => {
+      if (amount <= 0) return;
+      const ex = items.find((x) => x.accountId === accountId && (src.fromId ? x.fromId === src.fromId : x.incomeId === src.incomeId));
       if (ex) ex.amount += amount;
-      else items.push({ incomeId, accountId, amount });
+      else items.push({ ...src, accountId, amount });
     };
     const sources = pendingIncomes(p);
     const hasTarget = (i) => i.targetId && need.has(i.targetId);
     const ordered = [...sources.filter(hasTarget), ...sources.filter((i) => !hasTarget(i))];
+    const rest = new Map(sources.map((i) => [i.id, i.amount]));
+    const giveIncome = (inc, accountId, want) => {
+      const amount = Math.min(rest.get(inc.id), want);
+      if (amount <= 0) return;
+      add({ incomeId: inc.id }, accountId, amount);
+      rest.set(inc.id, rest.get(inc.id) - amount);
+      need.set(accountId, Math.max(0, need.get(accountId) - amount));
+    };
+    // ①
+    for (const inc of ordered) if (hasTarget(inc)) giveIncome(inc, inc.targetId, need.get(inc.targetId));
+    // ②
+    for (const a of p.accounts) {
+      while (need.get(a.itemId) > 0) {
+        let from = null;
+        for (const s of p.accounts) if (s.itemId !== a.itemId && spare.get(s.itemId) > 0 && (!from || spare.get(s.itemId) > spare.get(from))) from = s.itemId;
+        if (!from) break;
+        const amount = Math.min(spare.get(from), need.get(a.itemId));
+        add({ fromId: from }, a.itemId, amount);
+        spare.set(from, spare.get(from) - amount);
+        need.set(a.itemId, need.get(a.itemId) - amount);
+      }
+    }
+    // ③
     for (const inc of ordered) {
-      let rest = inc.amount;
-      const give = (accountId, want) => {
-        const amount = Math.min(rest, want);
-        if (amount <= 0) return;
-        add(inc.id, accountId, amount);
-        rest -= amount;
-        need.set(accountId, Math.max(0, need.get(accountId) - amount));
-      };
-      const target = hasTarget(inc) ? inc.targetId : null;
-      if (target) give(target, need.get(target));
-      for (const a of p.accounts) if (need.get(a.itemId) > 0) give(a.itemId, need.get(a.itemId));
-      if (target && rest > 0) give(target, rest);
+      for (const a of p.accounts) if (need.get(a.itemId) > 0) giveIncome(inc, a.itemId, need.get(a.itemId));
+      if (hasTarget(inc) && rest.get(inc.id) > 0) giveIncome(inc, inc.targetId, rest.get(inc.id));
     }
     return items;
   }
@@ -441,17 +480,19 @@
     if (p.allocation.mode !== 'manual') return autoPlan(p, ym);
     const pending = new Set(pendingIncomes(p).map((i) => i.id));
     const accIds = new Set(p.accounts.map((a) => a.itemId));
-    return p.allocation.items.filter((x) => pending.has(x.incomeId) && accIds.has(x.accountId) && x.amount > 0);
+    return p.allocation.items.filter((x) => accIds.has(x.accountId) && x.amount > 0 && (x.fromId ? accIds.has(x.fromId) && x.fromId !== x.accountId : pending.has(x.incomeId)));
   }
 
   /** 振り分けの集計(口座ごと・入金ごと・余り・超過・振り分け後の不足) */
   function planSummary(p, ym) {
     const items = currentPlan(p, ym);
-    const byAccount = new Map(p.accounts.map((a) => [a.itemId, 0]));
+    const byAccount = new Map(p.accounts.map((a) => [a.itemId, 0])); // 入る額(入金と口座から)
+    const outByAccount = new Map(p.accounts.map((a) => [a.itemId, 0])); // ほかの口座へ出す額
     const byIncome = new Map();
     for (const x of items) {
       byAccount.set(x.accountId, (byAccount.get(x.accountId) || 0) + x.amount);
-      byIncome.set(x.incomeId, (byIncome.get(x.incomeId) || 0) + x.amount);
+      if (x.fromId) outByAccount.set(x.fromId, (outByAccount.get(x.fromId) || 0) + x.amount);
+      else byIncome.set(x.incomeId, (byIncome.get(x.incomeId) || 0) + x.amount);
     }
     const unassigned = [];
     const over = [];
@@ -460,7 +501,7 @@
       if (used < inc.amount) unassigned.push({ income: inc, rest: inc.amount - used });
       if (used > inc.amount) over.push({ income: inc, over: used - inc.amount });
     }
-    return { mode: p.allocation.mode, items, byAccount, byIncome, unassigned, over, need: needs(p, ym) };
+    return { mode: p.allocation.mode, items, byAccount, outByAccount, byIncome, unassigned, over, need: needs(p, ym) };
   }
 
   // ---- 口座・キャッシュフロー ----
@@ -483,6 +524,7 @@
     return p.accounts.map((a) => {
       const w = wd.get(a.itemId);
       const incoming = plan.byAccount.get(a.itemId) || 0;
+      const outgoing = plan.outByAccount.get(a.itemId) || 0;
       const balance = a.balance || 0;
       return {
         itemId: a.itemId,
@@ -491,10 +533,11 @@
         balance: a.balance,
         balanceDate: a.balanceDate,
         incoming,
+        outgoing,
         withdraw: w.unpaid,
         withdrawAll: w.all,
-        after: balance + incoming - w.unpaid,
-        status: afterStatus(balance + incoming - w.unpaid, w.unpaid),
+        after: balance + incoming - outgoing - w.unpaid,
+        status: afterStatus(balance + incoming - outgoing - w.unpaid, w.unpaid),
         need: plan.need.get(a.itemId) || 0,
       };
     });
@@ -750,6 +793,35 @@
     p.allocation.items = items;
   }
 
+  /** 口座から口座への振り分けを手で直す(自動のときは、いまの提案を写してから手動にする)。0 か null で削除 */
+  function setTransfer(p, ym, fromId, accountId, amount) {
+    if (!findAccount(p, fromId) || !findAccount(p, accountId) || fromId === accountId) return false;
+    if (p.allocation.mode !== 'manual') {
+      p.allocation = { mode: 'manual', items: autoPlan(p, ym).map((x) => ({ ...x })) };
+    }
+    const items = p.allocation.items.filter((x) => !(x.fromId === fromId && x.accountId === accountId));
+    if (U.isYenValue(amount) && amount > 0) items.push({ fromId, accountId, amount });
+    p.allocation.items = items;
+    return true;
+  }
+
+  /**
+   * 口座から口座へ「移動した」:出す側の現在残高から引き、入れる側に足す(未入力は 0 として)。
+   * 手動のときは、その振り分けの行を消す(自動のときは計算し直しで消える)
+   */
+  function markTransferDone(p, ym, fromId, accountId, amount, today) {
+    const from = findAccount(p, fromId);
+    const to = findAccount(p, accountId);
+    if (!from || !to || fromId === accountId || !U.isYenValue(amount) || amount <= 0) return null;
+    const res = { from: { before: from.balance || 0 }, to: { before: to.balance || 0 } };
+    setBalance(p, fromId, res.from.before - amount, today);
+    setBalance(p, accountId, res.to.before + amount, today);
+    res.from.after = from.balance;
+    res.to.after = to.balance;
+    if (p.allocation.mode === 'manual') p.allocation.items = p.allocation.items.filter((x) => !(x.fromId === fromId && x.accountId === accountId));
+    return res;
+  }
+
   function resetAllocation(p) {
     p.allocation = { mode: 'auto', items: [] };
   }
@@ -887,6 +959,11 @@
       d.schemaVersion = 18;
       return d;
     });
+    // v20 → v21:振り分けに、口座から口座への行({ fromId, accountId, amount })が入るようになる。いまある行はそのまま
+    MT.store.addMigration(20, (d) => {
+      d.schemaVersion = 21;
+      return d;
+    });
   }
 
   MT.paymentsModel = {
@@ -926,6 +1003,7 @@
     withdrawals,
     pendingIncomes,
     needs,
+    spareOf,
     autoPlan,
     currentPlan,
     planSummary,
@@ -950,6 +1028,8 @@
     toggleIncome,
     creditMessage,
     setAllocation,
+    setTransfer,
+    markTransferDone,
     resetAllocation,
     reflectPreview,
     reflectToMonthly,

@@ -29,13 +29,14 @@
  *   v17 → v18:支払いに給料日(payday)を追加(js/features/payments/model.js)
  *   v18 → v19:月末記録の合計の行(項目の sumOf)と、資産の含み損益の反映先(settings.reflect.gainMap)を追加(js/features/monthly/model.js)
  *   v19 → v20:ポケカ在庫の価格リストの名前の合わせ方(settings.priceAliases)を追加(js/features/inventory/model.js)
+ *   v20 → v21:支払いの振り分けに、口座から口座への行(fromId)を追加。形は同じ(js/features/payments/model.js)
  */
 (function (root) {
   'use strict';
   const MT = (root.MT = root.MT || {});
 
   const APP_ID = 'money-tracker';
-  const SCHEMA_VERSION = 20;
+  const SCHEMA_VERSION = 21;
   // アプリの版。設定に出し、新しい版の確認(js/core/update.js)にも使う。
   // 変更を出すたびに上げ、index.html の各ファイルの ?v= も同じ値にそろえる(テストで確かめる)
   const APP_VERSION = '2026.12.24-1';
