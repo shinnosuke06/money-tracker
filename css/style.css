@@ -2010,6 +2010,21 @@ details.ended > summary {
   height: 16px;
   color: var(--text-3);
 }
+/* 口座から口座への行:金額(押すと直す)と「移動した」 */
+.alloc-transfer {
+  display: flex;
+  flex-wrap: wrap; /* 狭い画面では「移動した」を次の行へ */
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+}
+.alloc-transfer .alloc-item {
+  flex: 1 1 13em;
+  min-width: 0;
+}
+.alloc-transfer > .btn {
+  flex: none;
+}
 .alloc-none {
   margin: 6px 0 0;
 }

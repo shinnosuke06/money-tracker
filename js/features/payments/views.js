@@ -271,6 +271,7 @@
                 'span',
                 { class: 'acct-flow' },
                 h('span', null, '入金予定 ', h('span', { class: r.incoming > 0 ? 'is-pos' : null, text: `+${U.yen(r.incoming)}` })),
+                r.outgoing ? h('span', null, 'ほかの口座へ ', h('span', { class: 'is-neg', text: `−${U.yen(r.outgoing)}` })) : null,
                 h('span', null, '引き落とし ', h('span', { class: r.withdraw > 0 ? 'is-neg' : null, text: `−${U.yen(r.withdraw)}` }))
               ),
               h(
@@ -577,7 +578,8 @@
     for (const i of p.incomes) list.append(incomeRow(d, i));
     if (!p.incomes.length) list.append(h('li', { class: 'pay-empty', text: '入金予定はまだありません。「追加」から登録してください。' }));
 
-    container.append(
+    add(
+      container,
       h(
         'section',
         { class: 'card card-flush' },
@@ -703,7 +705,10 @@
         h('h2', { class: 'card-title', text: '自動振り分け' }),
         h('span', { class: `mode-badge${plan.mode === 'manual' ? ' is-manual' : ''}`, text: plan.mode === 'manual' ? '手動で調整中' : '自動の提案' })
       ),
-      h('p', { class: 'card-text hint', text: '引き落としで足りない口座に、入金予定から入れる額の提案です。優先振込先のある入金から先に使い、不足額は1,000円単位で切り上げます。金額をタップすると手で直せます。' })
+      h('p', {
+        class: 'card-text hint',
+        text: '引き落としで足りない口座に入れる額の提案です。優先振込先のある入金はその口座の不足を先に埋め、ほかの不足は、足りている口座の余り(現在残高 − 引き落とし)から先に回し、残りを入金から入れます。不足額は1,000円単位で切り上げ、余りは1,000円単位で回して1,000円以下は残します。金額をタップすると手で直せます。',
+      })
     );
 
     if (!p.accounts.length) {
@@ -724,41 +729,54 @@
       )
     );
 
-    // 口座ごとの「どこにいくら」
-    const blocks = rows.filter((r) => r.incoming > 0 || r.need > 0);
+    // 口座ごとの「どこにいくら」(入る行と、ほかの口座へ出す行)
+    const srcName = (x) => (x.fromId ? `${P.accountName(d, x.fromId)}の残高` : incomeName(x.incomeId));
+    const editBtn = (x, label, amountText, cls) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'alloc-item',
+          'aria-label': `${srcName(x)}から${P.accountName(d, x.accountId)}へ ${yen(x.amount)}。タップして直す`,
+          onClick: () => F.openAllocationSheet(x.fromId ? { fromId: x.fromId } : { incomeId: x.incomeId }, x.accountId, x.amount),
+        },
+        h('span', { text: label }),
+        h('span', { class: `num${cls ? ` ${cls}` : ''}`, text: amountText }),
+        icon('edit', 'alloc-edit')
+      );
+    const blocks = rows.filter((r) => r.incoming > 0 || r.outgoing > 0 || r.need > 0);
     const byAcc = h('div', { class: 'alloc-list' });
     for (const r of blocks) {
-      const items = plan.items.filter((x) => x.accountId === r.itemId);
+      const ins = plan.items.filter((x) => x.accountId === r.itemId);
+      const outs = plan.items.filter((x) => x.fromId === r.itemId);
       byAcc.append(
         h(
           'div',
           { class: 'alloc-block' },
-          h('div', { class: 'alloc-head' }, h('span', { class: 'alloc-acc', text: r.name }), h('span', { class: 'alloc-total', text: `+${yen(r.incoming)}` })),
-          items.length
+          h(
+            'div',
+            { class: 'alloc-head' },
+            h('span', { class: 'alloc-acc', text: r.name }),
+            h(
+              'span',
+              { class: 'alloc-total' },
+              r.incoming || !r.outgoing ? h('span', { class: 'is-pos', text: `+${yen(r.incoming)}` }) : null,
+              r.outgoing ? h('span', { class: 'is-neg', text: ` −${yen(r.outgoing)}` }) : null
+            )
+          ),
+          ins.length || outs.length
             ? h(
                 'ul',
                 { class: 'alloc-items' },
-                items.map((x) =>
-                  h(
-                    'li',
-                    null,
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        class: 'alloc-item',
-                        'aria-label': `${incomeName(x.incomeId)}から${r.name}へ ${yen(x.amount)}。タップして直す`,
-                        onClick: () => F.openAllocationSheet(x.incomeId, x.accountId, x.amount),
-                      },
-                      h('span', { text: `${incomeName(x.incomeId)} から` }),
-                      h('span', { class: 'num', text: yen(x.amount) }),
-                      icon('edit', 'alloc-edit')
-                    )
-                  )
-                )
+                ins.map((x) =>
+                  x.fromId
+                    ? h('li', { class: 'alloc-transfer' }, editBtn(x, `${srcName(x)} から`, yen(x.amount)), btn('移動した', { size: 'small', onClick: () => F.transferDoneFlow(x) }))
+                    : h('li', null, editBtn(x, `${srcName(x)} から`, yen(x.amount)))
+                ),
+                outs.map((x) => h('li', null, editBtn(x, `${P.accountName(d, x.accountId)} へ`, `−${yen(x.amount)}`, 'is-neg')))
               )
             : h('p', { class: 'hint alloc-none', text: '振り分けなし' }),
-          h('p', { class: 'alloc-after' }, '入金後の引落後予想 ', statusPill(r.status), h('span', { class: `num ${STATUS[r.status].cls}`, text: yen(r.after) }))
+          h('p', { class: 'alloc-after' }, '振り分け後の引落後予想 ', statusPill(r.status), h('span', { class: `num ${STATUS[r.status].cls}`, text: yen(r.after) }))
         )
       );
     }

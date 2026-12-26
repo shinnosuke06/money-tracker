@@ -409,41 +409,58 @@
   // 振り分け
   // ---------------------------------------------------------------
 
-  /** 振り分け 1 行を直す(incomeId, accountId が無ければ新しく追加) */
-  function openAllocationSheet(incomeId, accountId, current) {
+  /**
+   * 振り分け 1 行を直す。src が無ければ新しく追加。
+   * src は { incomeId }(入金予定から)か { fromId }(足りている口座の余りから)
+   */
+  function openAllocationSheet(src, accountId, current) {
     const d = data();
     const p = d.payments;
-    const isNew = !incomeId;
+    const isNew = !src;
     const s = openSheet({ title: isNew ? '振り分けを追加' : '振り分けを直す', className: 'sheet-form' });
     const err = errorLine();
     const pending = P.pendingIncomes(p);
-    const incSel = selectEl(
-      pending.map((i) => ({ value: i.id, label: `${i.name}(${U.yen(i.amount)}円)` })),
-      incomeId || (pending[0] && pending[0].id),
-      { 'aria-label': '入金' }
-    );
+    const spare = P.spareOf(p, p.month);
+    const srcOptions = [
+      ...pending.map((i) => ({ value: `inc:${i.id}`, label: `${i.name}(${U.yen(i.amount)}円)` })),
+      ...(p.accounts.length > 1 ? p.accounts.map((a) => ({ value: `acc:${a.itemId}`, label: `${P.accountName(d, a.itemId)}の残高(回せる ${U.yen(spare.get(a.itemId) || 0)}円)` })) : []),
+    ];
+    const srcValue = src ? (src.fromId ? `acc:${src.fromId}` : `inc:${src.incomeId}`) : srcOptions[0] && srcOptions[0].value;
+    const srcSel = selectEl(srcOptions, srcValue, { 'aria-label': '出どころ' });
     const accSel = accountSelect(d, accountId || (p.accounts[0] && p.accounts[0].itemId), { noneLabel: '—', label: '振込先' });
     const amount = amountField({ value: current == null ? null : current, size: 'large', label: '振り分ける金額' });
     const info = h('p', { class: 'form-hint' });
+    const parse = (v) => {
+      const [kind, id] = String(v || '').split(/:(.*)/s);
+      return kind === 'acc' ? { fromId: id } : kind === 'inc' ? { incomeId: id } : null;
+    };
 
     function updateInfo() {
       const plan = P.planSummary(p, p.month);
-      const inc = p.incomes.find((i) => i.id === incSel.value);
+      const sv = parse(srcSel.value);
+      if (!sv) return;
+      if (sv.fromId) {
+        const out = plan.items.filter((x) => x.fromId === sv.fromId && x.accountId !== accSel.value).reduce((t, x) => t + x.amount, 0);
+        info.textContent = `回せる額 ${U.yen(spare.get(sv.fromId) || 0)}円(現在残高 − 引き落とし。1,000円以下は残す)/ ほかの口座へ ${U.yen(out)}円`;
+        return;
+      }
+      const inc = p.incomes.find((i) => i.id === sv.incomeId);
       if (!inc) return;
       const usedElsewhere = plan.items.filter((x) => x.incomeId === inc.id && x.accountId !== accSel.value).reduce((t, x) => t + x.amount, 0);
       info.textContent = `入金額 ${U.yen(inc.amount || 0)}円 / ほかの口座への振り分け ${U.yen(usedElsewhere)}円`;
     }
-    incSel.addEventListener('change', updateInfo);
+    srcSel.addEventListener('change', updateInfo);
     accSel.addEventListener('change', updateInfo);
 
-    if (!pending.length) {
-      s.body.append(h('p', { class: 'sheet-text', text: 'まだ入金していない入金予定がありません。' }));
+    if (!srcOptions.length) {
+      s.body.append(h('p', { class: 'sheet-text', text: 'まだ入金していない入金予定がなく、ほかの口座もありません。' }));
       s.foot.append(btn('閉じる', { onClick: () => s.close() }));
       return;
     }
+    const fixedSrc = src ? (src.fromId ? `${P.accountName(d, src.fromId)}の残高` : (p.incomes.find((i) => i.id === src.incomeId) || {}).name || '—') : '';
     add(
       s.body,
-      isNew ? field('入金', incSel) : h('p', { class: 'sheet-text', text: `${p.incomes.find((i) => i.id === incomeId).name} → ${P.accountName(d, accountId)}` }),
+      isNew ? field('出どころ', srcSel, '入金予定か、足りている口座の残高から選びます。') : h('p', { class: 'sheet-text', text: `${fixedSrc} → ${P.accountName(d, accountId)}` }),
       isNew ? field('振込先', accSel) : null,
       field('金額', amount.el, '0 または空欄で保存すると、この振り分けを消します。'),
       info,
@@ -454,16 +471,47 @@
     function save() {
       const r = amount.result();
       if (!r.ok) return err.show(r.error, amount.input);
-      const inc = isNew ? incSel.value : incomeId;
+      const sv = isNew ? parse(srcSel.value) : src;
       const acc = isNew ? accSel.value : accountId;
-      if (!inc || !acc) return err.show('入金と振込先を選んでください');
-      if (store.update((dd) => P.setAllocation(dd.payments, dd.payments.month, inc, acc, r.value || 0))) {
+      if (!sv || !acc) return err.show('出どころと振込先を選んでください');
+      if (sv.fromId && sv.fromId === acc) return err.show('同じ口座には振り分けられません', accSel);
+      const ok = store.update((dd) =>
+        sv.fromId
+          ? P.setTransfer(dd.payments, dd.payments.month, sv.fromId, acc, r.value || 0)
+          : P.setAllocation(dd.payments, dd.payments.month, sv.incomeId, acc, r.value || 0)
+      );
+      if (ok) {
         s.close();
         toast('振り分けを直しました(手動で調整中)');
       }
     }
     formFoot(s, { onSave: save });
     amount.focus();
+  }
+
+  /** 口座から口座へ「移動した」:確認してから、両方の現在残高を動かす */
+  async function transferDoneFlow(x) {
+    const d = data();
+    const p = d.payments;
+    const from = p.accounts.find((a) => a.itemId === x.fromId);
+    const to = p.accounts.find((a) => a.itemId === x.accountId);
+    if (!from || !to) return;
+    const fromName = P.accountName(d, x.fromId);
+    const toName = P.accountName(d, x.accountId);
+    const y = (v) => `${U.yen(v)}円`;
+    const ok = await confirmDialog({
+      title: '移動しましたか?',
+      message: [
+        `${fromName} → ${toName} ${y(x.amount)}`,
+        `${fromName}の現在残高 ${y(from.balance || 0)} → ${y((from.balance || 0) - x.amount)}`,
+        `${toName}の現在残高 ${y(to.balance || 0)} → ${y((to.balance || 0) + x.amount)}`,
+      ],
+      okLabel: '移動した',
+    });
+    if (!ok) return;
+    if (store.update((dd) => P.markTransferDone(dd.payments, dd.payments.month, x.fromId, x.accountId, x.amount, today()))) {
+      toast(`${fromName}から${toName}へ ${y(x.amount)} 移動しました`);
+    }
   }
 
   // ---------------------------------------------------------------
@@ -562,6 +610,7 @@
     openSpecialSheet,
     openBalanceSheet,
     openAllocationSheet,
+    transferDoneFlow,
     openReflectSheet,
     openMemoSheet,
   };

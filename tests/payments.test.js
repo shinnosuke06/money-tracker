@@ -130,7 +130,8 @@ test('内訳の合計が請求額を超えると警告になり、それでも�
 });
 
 test('口座ごとの引き落とし・入金予定・引落後予想(済は含めない)', () => {
-  const { d, p, a, b } = fixture();
+  const { d, p, a, b, w } = fixture();
+  P.setBalance(p, w, 0, '2026-11-01'); // 現金の余りを回さない形で見る
   P.saveBill(p, { name: '1', amount: 70000, accountId: a, category: 'fixed' });
   P.saveBill(p, { name: '2', amount: 5000, accountId: a, category: 'fixed', done: true });
   P.saveBill(p, { name: '3', amount: 12345, accountId: b, category: 'variable' });
@@ -148,7 +149,8 @@ test('口座ごとの引き落とし・入金予定・引落後予想(済は含�
 });
 
 test('自動振り分け:優先振込先のある入金を先に使い、残りは優先振込先へ。指定なしの余りは振り分けない', () => {
-  const { p, a, b } = fixture();
+  const { p, a, b, w } = fixture();
+  P.setBalance(p, w, 0, '2026-11-01'); // 現金の余りを回さない形で見る
   P.saveBill(p, { name: 'A の引き落とし', amount: 80000, accountId: a, category: 'loan' });
   P.saveBill(p, { name: 'B の引き落とし', amount: 25500, accountId: b, category: 'fixed' });
   P.saveIncome(p, { id: 'free', name: '指定なし', amount: 20000, fixed: false, targetId: null });
@@ -162,6 +164,110 @@ test('自動振り分け:優先振込先のある入金を先に使い、残り�
   assert.equal(get('free', a) + get('free', b), 0);
   const sum = P.planSummary(p, YM);
   assert.deepEqual(sum.unassigned.map((u) => [u.income.id, u.rest]), [['free', 20000]]);
+});
+
+test('口座の余り:回せる額は 1,000 円単位で、1,000 円以下の端数は残す', () => {
+  const { p, a, b, w } = fixture();
+  P.saveBill(p, { name: 'x', amount: 19500, accountId: a, category: 'fixed' }); // A:50,000 − 19,500 = 30,500
+  P.saveBill(p, { name: 'y', amount: 9000, accountId: b, category: 'fixed' }); // B:10,000 − 9,000 = 1,000
+  const sp = P.spareOf(p, YM);
+  assert.equal(sp.get(a), 30000); // 500 円は残す
+  assert.equal(sp.get(b), 0); // 1,000 円以下は回さない
+  assert.equal(sp.get(w), 4000); // 5,000 ちょうど → 1,000 円は残す
+  P.setBalance(p, a, null, '2026-11-01');
+  assert.equal(P.spareOf(p, YM).get(a), 0); // 残高が未入力
+});
+
+test('自動振り分け:足りている口座の余りを、足りない口座へ回す(入金の残りより先)', () => {
+  const { d, p, a, b, w } = fixture();
+  // A:余り 50,000 − 20,000 = 30,000 → 回せる 29,000 / B:10,000 − 30,000 → 20,000 不足 / 現金:回せる 4,000
+  const c = M.addItem(d.monthly, 'cat_cash', '架空銀行C').id;
+  P.linkAccount(d, c, 'bank');
+  P.setBalance(p, c, 2000, '2026-11-01');
+  P.saveBill(p, { name: 'a', amount: 20000, accountId: a, category: 'fixed' });
+  P.saveBill(p, { name: 'b', amount: 30000, accountId: b, category: 'fixed' });
+  P.saveBill(p, { name: 'c', amount: 15500, accountId: c, category: 'fixed' }); // C:13,500 → 14,000 不足
+  P.saveIncome(p, { id: 'sal', name: '給与', amount: 100000, fixed: true, targetId: c });
+  const plan = P.autoPlan(p, YM);
+  const tr = (from, to) => (plan.find((x) => x.fromId === from && x.accountId === to) || {}).amount || 0;
+  const inc = (to) => (plan.find((x) => x.incomeId === 'sal' && x.accountId === to) || {}).amount || 0;
+  // ① 給与は C の不足 14,000 を先に埋める(C へは余りを回さない)
+  assert.equal(tr(a, c) + tr(w, c), 0);
+  // ② B の不足 20,000 は、回せる額の多い A(29,000)から
+  assert.equal(tr(a, b), 20000);
+  assert.equal(tr(w, b), 0);
+  // ③ 給与の残りは C へ
+  assert.equal(inc(c), 100000);
+  assert.equal(inc(b), 0);
+  const rows = P.accountRows(d, YM);
+  const row = (id) => rows.find((r) => r.itemId === id);
+  assert.equal(row(a).outgoing, 20000);
+  assert.equal(row(a).after, 50000 - 20000 - 20000);
+  assert.equal(row(b).incoming, 20000);
+  assert.equal(row(b).after, 0);
+  assert.equal(P.planSummary(p, YM).outByAccount.get(a), 20000);
+});
+
+test('自動振り分け:余りだけで足りなければ、次に多い口座、そのあと入金', () => {
+  const { p, a, b, w } = fixture();
+  P.saveBill(p, { name: 'a', amount: 40000, accountId: a, category: 'fixed' }); // A:回せる 9,000
+  P.saveBill(p, { name: 'b', amount: 30000, accountId: b, category: 'fixed' }); // B:20,000 不足
+  P.saveIncome(p, { id: 'sal', name: '給与', amount: 50000, fixed: true });
+  const plan = P.autoPlan(p, YM);
+  const get = (k, v, to) => (plan.find((x) => x[k] === v && x.accountId === to) || {}).amount || 0;
+  assert.equal(get('fromId', a, b), 9000);
+  assert.equal(get('fromId', w, b), 4000);
+  assert.equal(get('incomeId', 'sal', b), 7000);
+});
+
+test('移動した:両方の現在残高が動き、振り分けから消える(自動・手動)', () => {
+  const { p, a, b } = fixture();
+  P.saveBill(p, { name: 'a', amount: 20000, accountId: a, category: 'fixed' });
+  P.saveBill(p, { name: 'b', amount: 30000, accountId: b, category: 'fixed' });
+  const r = P.markTransferDone(p, YM, a, b, 20000, '2026-11-15');
+  assert.deepEqual(r, { from: { before: 50000, after: 30000 }, to: { before: 10000, after: 30000 } });
+  assert.equal(bal(p, a), 30000);
+  assert.equal(bal(p, b), 30000);
+  assert.equal(p.accounts.find((x) => x.itemId === b).balanceDate, '2026-11-15');
+  assert.equal(P.autoPlan(p, YM).filter((x) => x.fromId).length, 0); // 足りたので、もう回さない
+  // 手動:その行を消す
+  P.saveBill(p, { name: 'b2', amount: 5000, accountId: b, category: 'fixed' });
+  P.setTransfer(p, YM, a, b, 5000);
+  assert.equal(p.allocation.mode, 'manual');
+  P.markTransferDone(p, YM, a, b, 5000, '2026-11-16');
+  assert.equal(p.allocation.items.filter((x) => x.fromId).length, 0);
+  assert.equal(P.markTransferDone(p, YM, a, a, 1000, '2026-11-16'), null); // 同じ口座へは移せない
+});
+
+test('振り分けの口座からの行:手で直す・読み込みの点検・口座を外すと消える', () => {
+  const { d, p, a, b, w } = fixture();
+  P.setTransfer(p, YM, w, b, 3000);
+  P.setTransfer(p, YM, a, b, 2000);
+  P.setTransfer(p, YM, a, b, 0); // 0 で消す
+  assert.deepEqual(P.planSummary(p, YM).items.filter((x) => x.fromId), [{ fromId: w, accountId: b, amount: 3000 }]);
+  const back = P.normalize(JSON.parse(JSON.stringify(p)));
+  assert.deepEqual(back.allocation.items.filter((x) => x.fromId), [{ fromId: w, accountId: b, amount: 3000 }]);
+  // 出す側と入れる側が同じ行は読み込みで消す
+  const raw = JSON.parse(JSON.stringify(p));
+  raw.allocation.items.push({ fromId: a, accountId: a, amount: 1000 });
+  assert.equal(P.normalize(raw).allocation.items.filter((x) => x.fromId === a).length, 0);
+  // 出す側の口座を外すと消える
+  P.unlinkAccount ? P.unlinkAccount(d, w) : (p.accounts = p.accounts.filter((x) => x.itemId !== w));
+  P.finalize(d);
+  assert.equal(p.allocation.items.filter((x) => x.fromId === w).length, 0);
+});
+
+test('v20 のデータを開ける(振り分けはそのまま)', () => {
+  const { d, p, a } = fixture();
+  P.saveIncome(p, { id: 'sal', name: '給与', amount: 30000, fixed: true });
+  P.setAllocation(p, YM, 'sal', a, 5000);
+  const v20 = JSON.parse(JSON.stringify(d));
+  v20.schemaVersion = 20;
+  const res = store.prepare(v20);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.schemaVersion, store.SCHEMA_VERSION);
+  assert.ok(store.SCHEMA_VERSION >= 21);
+  assert.ok(res.data.payments.allocation.items.some((x) => x.incomeId === 'sal' && x.amount === 5000));
 });
 
 test('振り分けを手で直すと手動になり、提案に戻せる', () => {
